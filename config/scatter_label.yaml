@@ -1,0 +1,133 @@
+labels:
+- id: 0
+  name: unlabeled
+  color:
+  - 0
+  - 0
+  - 0
+- id: 1
+  name: car
+  color:
+  - 100
+  - 150
+  - 245
+- id: 2
+  name: bicycle
+  color:
+  - 255
+  - 40
+  - 200
+- id: 3
+  name: motorcycle
+  color:
+  - 30
+  - 60
+  - 150
+- id: 4
+  name: truck
+  color:
+  - 80
+  - 30
+  - 180
+- id: 5
+  name: other-vehicle
+  color:
+  - 100
+  - 80
+  - 250
+- id: 6
+  name: person
+  color:
+  - 255
+  - 30
+  - 30
+- id: 7
+  name: bicyclist
+  color:
+  - 0
+  - 0
+  - 255
+- id: 8
+  name: motorcyclist
+  color:
+  - 150
+  - 30
+  - 90
+- id: 9
+  name: road
+  color:
+  - 255
+  - 0
+  - 255
+- id: 10
+  name: parking
+  color:
+  - 255
+  - 150
+  - 255
+- id: 11
+  name: sidewalk
+  color:
+  - 75
+  - 0
+  - 75
+- id: 12
+  name: other-ground
+  color:
+  - 175
+  - 0
+  - 75
+- id: 13
+  name: building
+  color:
+  - 255
+  - 200
+  - 0
+- id: 14
+  name: fence
+  color:
+  - 255
+  - 120
+  - 50
+- id: 15
+  name: vegetation
+  color:
+  - 0
+  - 175
+  - 0
+- id: 16
+  name: trunk
+  color:
+  - 135
+  - 60
+  - 0
+- id: 17
+  name: terrain
+  color:
+  - 150
+  - 240
+  - 80
+- id: 18
+  name: pole
+  color:
+  - 255
+  - 240
+  - 150
+- id: 19
+  name: traffic-sign
+  color:
+  - 255
+  - 0
+  - 0
+- id: 20
+  name: sky
+  color:
+  - 117
+  - 225
+  - 255
+- id: 21
+  name: tree
+  color:
+  - 92
+  - 128
+  - 53

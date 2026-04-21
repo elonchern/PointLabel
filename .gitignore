@@ -1,0 +1,9 @@
+# 忽略所有 .ded 文件
+*.ded
+
+# 忽略 SemanticKITTI_mini 文件夹下的所有内容
+SemanticKITTI_mini/
+
+# 忽略 checkpoint 文件夹内的所有内容，但保留文件夹本身
+checkpoint/*
+!checkpoint/.gitkeep

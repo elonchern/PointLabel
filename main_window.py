@@ -1,0 +1,1056 @@
+# -*- coding: utf-8 -*-
+import os, sys, json
+import numpy as np
+from pathlib import Path
+import re
+from plyfile import PlyData
+from PyQt5.QtWidgets import (
+    QMainWindow, QAction, QFileDialog, QVBoxLayout, QWidget, QSplitter,
+    QPushButton, QListWidget, QHBoxLayout, QLabel, QScrollArea, QDockWidget,
+    QSlider, QMessageBox, QListWidgetItem, QDialog, QStackedWidget,
+    QRadioButton, QButtonGroup, QSizePolicy, QApplication
+)
+from PyQt5.QtCore import Qt, QPoint, QSize, QEvent, QThread, pyqtSignal, QTimer
+from PyQt5.QtGui import QPixmap, QColor, QPainter, QPen, QIcon, QFont
+
+# ==== 相对导入：来自我们拆分后的模块 ====
+from .ui.layouts import FlowLayout
+from .ui.widgets import PointCloudWidget, ImageSegWidget, ToolTip
+from .dialogs.label_dialog import LabelDialog
+from .dialogs.settings_dialog import SettingsDialog
+from .core.config import LabelConfig, ParameterConfig
+from .core.geometry import read_calib, select_points_in_frustum
+from .services.image_seg import SAMWrapper
+from .services.optical_flow import run_optical_flow
+from .services.semantic import SemanticPipeline
+from .services.dataset_index import DatasetIndex
+from .visualization.visualize import point2cam_label, labeled_point2ply
+from .services import auto_annotator
+from .utlis.check_dir import ensure_dir_exists
+
+class SemanticWorker(QThread):
+    """后台线程执行 LiDAR Segment，避免阻塞 UI。"""
+    finished = pyqtSignal(dict)   # {"img_vis": str, "ply_path": str|None}
+    error    = pyqtSignal(str)
+
+    def __init__(self, pipeline, image_path, ann_index, save_dir_2d):
+        super().__init__()
+        self.pipeline    = pipeline
+        self.image_path  = image_path
+        self.ann_index   = ann_index
+        self.save_dir_2d = save_dir_2d
+
+    def run(self):
+        try:
+            result = self.pipeline.run_2d3d(
+                self.image_path,
+                ann_index=self.ann_index,
+                save_dir_2d=self.save_dir_2d,
+            )
+            self.finished.emit(result or {})
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class ScatterLabel(QMainWindow):
+    def __init__(self, config: ParameterConfig):
+        super().__init__()
+        
+        self.config = config
+        self.labels = {}
+        self.active_label = None
+        self.pcd_window = None
+        self.click_data = []
+        self.segmenter = None
+        self.folderPath = None
+        self.current_file = None
+        self.scale_factor = 1.0  # 初始缩放比例
+        self.drag_mode = False
+        self._drag_pos = None
+        
+        self.initUI()
+        self.setMouseTracking(True)
+        self.image_label.setMouseTracking(True)
+        self.imageFrame.setMouseTracking(True)
+    def initUI(self):
+
+        self.ann_index = DatasetIndex(dataset_root_name="SemanticKITTI_mini", labels_root=self.config.scatter_label)
+
+        # QSS 路径调整
+        qss_path = os.path.join(os.path.dirname(__file__), 'ui', 'qss', 'demo.qss')
+        if os.path.exists(qss_path):
+            with open(qss_path, encoding='utf-8') as f:
+                self.setStyleSheet(f.read())
+
+        # 图标路径建议集中放 resource/icon/
+        icon_dir = os.path.join(os.path.dirname(__file__), 'resource', 'icon')
+        # 例如：
+        # self.btnOpenFolder.setIcon(QIcon(os.path.join(icon_dir, 'Dir.png')))
+
+        # ... 其余 UI 构建代码基本保持不变 ...
+        
+        self.setWindowTitle("ScatterLabel")
+        self.setGeometry(100, 100, 1200, 800)
+        self.statusBar().setStyleSheet(
+            "QStatusBar { background: #D6EAF8; border: 1px solid black; color: black; }"
+        )
+        self._toolTip = ToolTip(parent=self)
+        # self._toolTip.setDarkTheme(True)
+        menubar = self.menuBar()
+        
+        menubar.setFont(QFont("Arial", 14))  # 设置整个菜单栏字体为 "Segoe UI" 且大小为 12
+        fileMenu = menubar.addMenu("File")
+        editMenu = menubar.addMenu("Edit")
+        toolMenu = menubar.addMenu("Tools")
+        setMenu = menubar.addMenu("Settings")
+        
+        font = QFont("DejaVu Sans", 12)  # 字体设置为微软雅黑，大小为12
+        openFileAction = QAction("Open File", self)
+        openFileAction.setFont(font)
+        openFileAction.triggered.connect(self.openFile)
+        fileMenu.addAction(openFileAction)
+        
+        openDirAction = QAction("Open Dir", self)
+        openDirAction.setFont(font)
+        openDirAction.triggered.connect(self.openFolder)
+        fileMenu.addAction(openDirAction)
+
+        saveDataAction = QAction("Save Annotations", self)
+        saveDataAction.setFont(font)
+        saveDataAction.triggered.connect(self.saveAnnotations)
+        fileMenu.addAction(saveDataAction)
+
+        loadDataAction = QAction("Load Annotations", self)
+        loadDataAction.setFont(font)
+        loadDataAction.triggered.connect(self.loadAnnotations)
+        fileMenu.addAction(loadDataAction)
+
+        setLabelAction = QAction("Set Label", self)
+        setLabelAction.setFont(font)
+        setLabelAction.triggered.connect(self.setLabel)
+        editMenu.addAction(setLabelAction)
+        
+        segmentAction = QAction("Image Segment", self)
+        segmentAction.setFont(font)
+        segmentAction.triggered.connect(self.segment_image)
+        toolMenu.addAction(segmentAction)
+        
+        semanticAction = QAction("LiDAR Segment", self)
+        semanticAction.setFont(font)
+        semanticAction.triggered.connect(self.semantic_segment)
+        toolMenu.addAction(semanticAction)
+        
+        opticalAction = QAction("Optical Flow", self)
+        opticalAction.setFont(font)
+        opticalAction.triggered.connect(self.optical_flow)
+        toolMenu.addAction(opticalAction)
+
+        autoAnnotateAction = QAction("Auto Annotate", self)
+        autoAnnotateAction.setFont(font)
+        autoAnnotateAction.triggered.connect(self.auto_annotate)
+        toolMenu.addAction(autoAnnotateAction)
+        
+        settingsAction = QAction("Parameters", self)
+        settingsAction.setFont(font)
+        settingsAction.triggered.connect(self.show_settings_dialog)
+        setMenu.addAction(settingsAction)
+
+        mainWidget = QWidget()
+        self.setCentralWidget(mainWidget)
+        # mainLayout = QHBoxLayout()
+        # mainWidget.setLayout(mainLayout)
+        mainLayout = QSplitter(Qt.Horizontal)
+        mainWidget.setLayout(QHBoxLayout())
+        mainWidget.layout().addWidget(mainLayout)
+            
+        leftPanelContainer = QWidget()
+        leftPanelContainer.setFixedWidth(120)  # 你可以根据需要调整宽度
+        leftPanel = QVBoxLayout()
+        leftPanelContainer.setLayout(leftPanel)
+        # 设置左边布局的最小宽度
+        
+        self.btnOpenFolder = QPushButton() # Open Dir
+        self.btnOpenFolder.setIcon(QIcon(os.path.join(icon_dir, 'Dir.png')))  # 设置图标路径
+        self.btnOpenFolder.setIconSize(QSize(50, 50) )  # 设置图标的大小 (宽度, 高度)
+        self.btnOpenFolder.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnOpenFolder.setToolTip('Open Directory')
+        self.btnOpenFolder.setToolTipDuration(1000)
+        self.btnOpenFolder.installEventFilter(self)
+        self._toolTip.hide()       
+        self.btnOpenFolder.clicked.connect(self.openFolder)
+        leftPanel.addWidget(self.btnOpenFolder)
+        
+
+        self.btnOpenFile = QPushButton() # Open File
+        self.btnOpenFile.setIcon(QIcon(os.path.join(icon_dir, 'File.png'))) # 设置图标路径
+        self.btnOpenFile.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+        self.btnOpenFile.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnOpenFile.setToolTip('Open File')
+        self.btnOpenFile.setToolTipDuration(1000)
+        self.btnOpenFile.installEventFilter(self)
+        self._toolTip.hide()  
+        self.btnOpenFile.clicked.connect(self.openFile)
+        leftPanel.addWidget(self.btnOpenFile)
+
+        self.btnSetLabel = QPushButton() # Set Label
+        self.btnSetLabel.setIcon(QIcon(os.path.join(icon_dir, 'Label.png')))  # 设置图标路径
+        self.btnSetLabel.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+        self.btnSetLabel.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnSetLabel.setToolTip('Set Label')
+        self.btnSetLabel.setToolTipDuration(1000)
+        self.btnSetLabel.installEventFilter(self)
+        self._toolTip.hide()  
+        self.btnSetLabel.clicked.connect(self.setLabel)
+        leftPanel.addWidget(self.btnSetLabel)
+    
+        self.btnSave = QPushButton() # Save Annotations
+        self.btnSave.setIcon(QIcon(os.path.join(icon_dir, 'Save.png')))  # 设置图标路径
+        self.btnSave.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+        self.btnSave.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnSave.setToolTip('Save Label')
+        self.btnSave.setToolTipDuration(1000)
+        self.btnSave.installEventFilter(self)
+        self._toolTip.hide()  
+        self.btnSave.clicked.connect(self.saveAnnotations)
+        leftPanel.addWidget(self.btnSave)
+        
+        self.btnSegment = QPushButton() # Image Segment
+        self.btnSegment.setIcon(QIcon(os.path.join(icon_dir, 'meta.png')))  # 设置图标路径
+        self.btnSegment.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+        self.btnSegment.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnSegment.setToolTip('SAM')
+        self.btnSegment.setToolTipDuration(1000)
+        self.btnSegment.installEventFilter(self)
+        self._toolTip.hide()  
+        self.btnSegment.clicked.connect(self.segment_image)
+        leftPanel.addWidget(self.btnSegment)
+        
+        self.btnOptical = QPushButton() # Optical Flow
+        self.btnOptical.setIcon(QIcon(os.path.join(icon_dir, 'Optical.png')))  # 设置图标路径
+        self.btnOptical.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+        self.btnOptical.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnOptical.setToolTip('Optical Flow')
+        self.btnOptical.setToolTipDuration(1000)
+        self.btnOptical.installEventFilter(self)
+        self._toolTip.hide()  
+        self.btnOptical.clicked.connect(self.optical_flow)
+        leftPanel.addWidget(self.btnOptical)
+        
+        
+        self.btnSemantic = QPushButton() # LiDAR Segment
+        self.btnSemantic.setIcon(QIcon(os.path.join(icon_dir, '3D.png')))  # 设置图标路径
+        self.btnSemantic.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+        self.btnSemantic.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+        self.btnSemantic.setToolTip('LiDAR Segment')
+        self.btnSemantic.setToolTipDuration(1000)
+        self.btnSemantic.installEventFilter(self)
+        self._toolTip.hide()  
+        self.btnSemantic.clicked.connect(self.semantic_segment)
+        leftPanel.addWidget(self.btnSemantic)
+        
+        # 👇 添加“手型”按钮（拖动图片）
+       
+        self.btnMoveImage = QPushButton()
+        self.btnMoveImage.setIcon(QIcon(os.path.join(icon_dir, 'hand.png')))  # 替换成你的图标路径
+        self.btnMoveImage.setIconSize(QSize(50, 50))
+        self.btnMoveImage.setStyleSheet("background: transparent; border: none;")
+        self.btnMoveImage.setToolTip("Drag Image")
+        self.btnMoveImage.setToolTipDuration(1000)
+        self.btnMoveImage.setCheckable(True)
+        self.btnMoveImage.installEventFilter(self)
+        self.btnMoveImage.clicked.connect(self.toggleDragMode)
+        leftPanel.addWidget(self.btnMoveImage)  # 添加到 leftPanel 最前面或指定位置  
+
+        # 自动标注按钮
+        self.btnAutoAnnotate = QPushButton()
+        self.btnAutoAnnotate.setIcon(QIcon(os.path.join(icon_dir, 'Auto.png')))
+        self.btnAutoAnnotate.setIconSize(QSize(50, 50))
+        self.btnAutoAnnotate.setStyleSheet("background: transparent; border: none;")
+        self.btnAutoAnnotate.setToolTip('Auto Annotate')
+        self.btnAutoAnnotate.setToolTipDuration(1000)
+        self.btnAutoAnnotate.installEventFilter(self)
+        self._toolTip.hide()
+        self.btnAutoAnnotate.clicked.connect(self.auto_annotate)
+        leftPanel.addWidget(self.btnAutoAnnotate)
+        
+        
+        
+        #  添加“齿轮”按钮（设置参数）
+         
+        self.btnSettings = QPushButton()
+        self.btnSettings.setIcon(QIcon(os.path.join(icon_dir, 'setting.png')))  # 替换成你的图标路径
+        self.btnSettings.setIconSize(QSize(50, 50))
+        self.btnSettings.setStyleSheet("background: transparent; border: none;")
+        self.btnSettings.setToolTip("Settings")
+        self.btnSettings.setToolTipDuration(1000)
+        self.btnSettings.setCheckable(True)
+        self.btnSettings.installEventFilter(self)
+        self._toolTip.hide() 
+        self.btnSettings.clicked.connect(self.show_settings_dialog)
+        leftPanel.addWidget(self.btnSettings)  # 添加到 leftPanel 最前面或指定位置
+
+
+        mainLayout.addWidget(leftPanelContainer)
+        
+        # 创建一个容器，把 imageFrame 和 labelList 组织成垂直布局
+        centerContainer = QWidget()
+        centerLayout = QVBoxLayout()
+        centerLayout.setContentsMargins(0, 0, 0, 0)
+        centerLayout.setSpacing(0)
+        centerContainer.setLayout(centerLayout)
+        mainLayout.addWidget(centerContainer)
+                
+        # 创建中央面板（用于显示图片）
+        # 图像显示区域
+        self.imageFrame = QScrollArea()
+        self.imageFrame.setWidgetResizable(True)
+        self.imageFrame.setStyleSheet("background-color: white;")
+        self.image_label = QLabel()
+        self.image_label.setAlignment(Qt.AlignCenter)
+        self.imageFrame.setWidget(self.image_label)
+
+        centerLayout.addWidget(self.imageFrame, stretch=1)
+
+        # 添加缩放滑动条
+        self.zoom_slider = QSlider(Qt.Horizontal)
+        self.zoom_slider.setRange(1, 300)  # 缩放范围从 1% 到 300%
+        self.zoom_slider.setValue(100)     # 默认100%比例
+        self.zoom_slider.valueChanged.connect(self.zoomImage)
+        centerLayout.addWidget(self.zoom_slider)       
+        
+
+        # 标签区域
+        self.labelList = FlowLayout()
+        self.labelList.setContentsMargins(0, 0, 0, 0)  # 左、上、右、下边距，20 表示上边距
+        labelListWidget = QWidget()
+        labelListWidget.setLayout(self.labelList)
+        labelListWidget.setFixedHeight(310)  # 可根据需求修改高度
+        labelListWidget.setStyleSheet("background-color: #DDDDDD; border-top: 0px solid gray;")
+
+        centerLayout.addWidget(labelListWidget)  # labelList 在底部
+
+
+        # Image Files Dock
+        self.imageFileList = QListWidget()
+        self.imageFileList.itemClicked.connect(lambda item: self.openImageFromList(item, self.folderPath))
+        imageFilesDock = QDockWidget("Image Files", self)
+        imageFilesDock.setWidget(self.imageFileList)
+        imageFilesDock.setFont(QFont("Arial", 12))
+        imageFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, imageFilesDock)
+
+        # Annotation Files Dock
+        self.fileList = QListWidget()
+        annotationFilesDock = QDockWidget("Annotation Files", self)
+        annotationFilesDock.setWidget(self.fileList)
+        annotationFilesDock.setFont(QFont("Arial", 12))
+        annotationFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, annotationFilesDock)
+
+        # PointCloud / ImageSeg stacked view
+        self.pointCloudWidget = PointCloudWidget()
+        self.pointCloudWidget.setMinimumWidth(50)
+        self.pointCloudWidget.setVisible(False)
+        self.imageSegWidget = ImageSegWidget()
+
+        self._viewStack = QStackedWidget()
+        self._viewStack.addWidget(self.pointCloudWidget)   # index 0
+        self._viewStack.addWidget(self.imageSegWidget)      # index 1
+        self._viewStack.setCurrentIndex(0)
+
+        viewContainer = QWidget()
+        viewContainer.setMinimumWidth(50)
+        viewLayout = QVBoxLayout(viewContainer)
+        viewLayout.setContentsMargins(0, 0, 0, 0)
+
+        radioRow = QHBoxLayout()
+        radioRow.setContentsMargins(4, 2, 4, 0)
+        self._radioPointCloud = QRadioButton("Point Cloud")
+        self._radioImageSeg = QRadioButton("Image Segment")
+        self._radioPointCloud.setChecked(True)
+        self._viewBtnGroup = QButtonGroup(self)
+        self._viewBtnGroup.addButton(self._radioPointCloud, 0)
+        self._viewBtnGroup.addButton(self._radioImageSeg, 1)
+        self._viewBtnGroup.buttonClicked[int].connect(self._onViewRadioClicked)
+        radioRow.addWidget(self._radioPointCloud)
+        radioRow.addWidget(self._radioImageSeg)
+        radioRow.addStretch()
+        viewLayout.addLayout(radioRow)
+        viewLayout.addWidget(self._viewStack)
+
+        pointCloudDock = QDockWidget("", self)
+        pointCloudDock.setWidget(viewContainer)
+        pointCloudDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, pointCloudDock)
+        pointCloudDock.topLevelChanged.connect(self._onPointCloudDockFloat)
+
+        # 初始化默认标签
+        config = LabelConfig(self.config.label_config)
+        for item in config.get_labels():
+            name = item["name"]
+            r, g, b = item.get("color", [128, 128, 128])  # 默认 gray
+            color = QColor(r, g, b)
+            self.labels[name] = color
+            self.addLabelButton(name, color)        
+        
+    def _onPointCloudDockFloat(self, floating):
+        if self._viewBtnGroup.checkedId() != 0:
+            return
+
+        self.pointCloudWidget.setVisible(True)
+        self.pointCloudWidget.rebuildGlView()
+        self._schedulePointCloudReplot(0)
+
+    def _schedulePointCloudReplot(self, attempt=0):
+        if self._viewBtnGroup.checkedId() != 0:
+            return
+
+        w = self.pointCloudWidget.glView
+        self.pointCloudWidget.setVisible(True)
+        w.setVisible(True)
+
+        size_ready = w.width() > 1 and w.height() > 1
+        valid_ready = False
+        try:
+            valid_ready = w.isValid()
+        except Exception:
+            valid_ready = False
+
+        if not (size_ready and valid_ready):
+            if attempt < 20:
+                QTimer.singleShot(80, lambda a=attempt + 1: self._schedulePointCloudReplot(a))
+            return
+
+        size = w.size()
+        w.resize(size.width() + 1, size.height())
+        w.resize(size)
+
+        self.pointCloudWidget.replot()
+        w.update()
+
+        if attempt == 0:
+            QTimer.singleShot(80, lambda: self._schedulePointCloudReplot(1))
+
+    def toggleDragMode(self):
+        self.drag_mode = self.btnMoveImage.isChecked()
+        if self.drag_mode:
+            self.image_label.setCursor(Qt.OpenHandCursor)
+        else:
+            self.image_label.setCursor(Qt.ArrowCursor)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_mode and self._drag_pos:
+            delta = event.globalPos() - self._drag_pos
+            self._drag_pos = event.globalPos()
+            self.imageFrame.horizontalScrollBar().setValue(
+                self.imageFrame.horizontalScrollBar().value() - delta.x())
+            self.imageFrame.verticalScrollBar().setValue(
+                self.imageFrame.verticalScrollBar().value() - delta.y())
+
+    def mouseReleaseEvent(self, event):
+        self._drag_pos = None
+
+    def zoomImage(self, value):
+        if self.image_label.pixmap():
+            self.scale_factor = value / 100.0
+            original_pixmap = QPixmap(self.current_file)
+            scaled_pixmap = original_pixmap.scaled(
+                original_pixmap.size() * self.scale_factor,
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation
+            )
+            self.image_label.setPixmap(scaled_pixmap)
+            self.updateImageWithPoints(self.current_file)
+
+
+    def eventFilter(self, obj, e: QEvent):
+        if obj is self:
+            return super().eventFilter(obj, e)
+
+        tip = self._toolTip
+        if e.type() == QEvent.Enter:
+            tip.setText(obj.toolTip())
+            tip.setDuration(obj.toolTipDuration())
+
+            pos = obj.mapTo(self, QPoint(0, 0))
+            x = pos.x() + obj.width()//2 - tip.width()//2
+            y = pos.y() - 5 - tip.height()
+
+            # adjust postion to prevent tooltips from appearing outside the window
+            x = min(max(5, x), self.width() - tip.width() - 5)
+            y = min(max(5, y), self.height() - tip.height() - 5)
+
+            tip.move(x, y)
+            tip.show()
+        elif e.type() == QEvent.Leave:
+            tip.hide()
+        elif e.type() == QEvent.ToolTip:
+            return True
+
+        return super().eventFilter(obj, e)
+
+    def show_settings_dialog(self):
+        # 弹出设置对话框
+        dialog = SettingsDialog(self.config, self)
+        if dialog.exec_() == QDialog.Accepted:
+            
+            
+            # 使用 PathConfig 类加载和更新路径配置
+            cfg = ParameterConfig(self.config.parameter_config)
+            cfg.update(dialog.get_inputs(), deep=True)
+           
+            # 保存到原始 YAML 文件
+            cfg.save(create_missing_dirs=True)
+
+    
+    def openFile(self):
+        options = QFileDialog.Options()
+        filePath, _ = QFileDialog.getOpenFileName(
+            self, "打开图片", ".",
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif)", options=options)
+        
+        self.current_file = filePath
+        if filePath:
+            # Populate right panel lists
+            self.populateFile(filePath)
+            self.loadImage(filePath)
+
+    def openFolder(self):
+        self.folderPath = QFileDialog.getExistingDirectory(self, "Open Dir", "")
+        if self.folderPath:
+            self.populateDir(self.folderPath)
+            self._populateAnnotationFiles()
+            
+    def populateFile(self,filePath):
+        self.imageFileList.clear()
+        self.fileList.clear()
+        # Only add the specified image file to the imageFileList
+        image_file = os.path.basename(filePath)  # Get the image file name (basename)
+        item = QListWidgetItem(image_file)
+        item.setFont(QFont("Arial", 12))  # 将字体应用于 QListWidgetItem
+        self.imageFileList.addItem(item)
+        
+    def populateDir(self,folder):
+        self.imageFileList.clear()
+        self.fileList.clear()
+        for file in sorted(os.listdir(folder)):
+            if file.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".gif")):
+                item = QListWidgetItem(file)
+                item.setFont(QFont("Arial", 12))  # 将字体应用于 QListWidgetItem
+                self.imageFileList.addItem(item)
+            else:
+                pass # TODO
+
+
+
+
+    def image_to_velodyne_path(self,image_path: str) -> str:
+        """
+        将任意 .../image_k/xxxx.png → .../velodyne/xxxx.bin
+        要求：路径中必须包含 image_0~image_5，且返回的 .bin 用于后续存在性检查。
+        """
+        p = Path(image_path)
+        parts = list(p.parts)
+        for i, name in enumerate(parts):
+            if re.fullmatch(r"image_\d+", name):  # 匹配 image_0~image_5
+                parts[i] = "velodyne"
+                return str(Path(*parts).with_suffix(".bin"))
+        raise ValueError(f"路径中未找到 image_k 目录：{image_path}")
+
+
+    def show_error_dialog(self, parent, title: str, text: str, informative: str = "", detail: str = ""):
+        mbox = QMessageBox(parent)
+        mbox.setIcon(QMessageBox.Critical)
+        mbox.setWindowTitle(title)
+        mbox.setText(text)
+        if informative:
+            mbox.setInformativeText(informative)
+        if detail:
+            mbox.setDetailedText(detail)
+        mbox.addButton(QMessageBox.Ok)
+        mbox.exec_()  # 若你用 PyQt6，这里改为 mbox.exec()
+
+
+
+    def loadImage(self, filePath, is_current_file=True):
+        # 显示图片
+        self.original_pixmap = QPixmap(filePath)  # 保存原图
+        scaled_pixmap = self.original_pixmap.scaled(
+            self.original_pixmap.size() * self.scale_factor,
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation
+        )
+        self.image_label.setPixmap(scaled_pixmap)
+        self.image_label.mousePressEvent = self.imageClick
+
+        # 更新叠加点：当前帧(与点云绑定)才用 self.current_file；临时结果用传入的 filePath
+        target_for_overlay = self.current_file if is_current_file else filePath
+        if target_for_overlay:
+            self.updateImageWithPoints(target_for_overlay)
+
+        # —— 仅当这是“当前帧图片”时，尝试加载同名点云 —— #
+        if is_current_file and self.current_file:
+            try:
+                pcd_path = self.image_to_velodyne_path(self.current_file)  # 通用映射，不再写死 image_2
+                if not os.path.exists(pcd_path):
+                    raise FileNotFoundError(f"未找到对应点云文件：{pcd_path}")
+
+                self.loadPoint(pcd_path)  # 成功则显示点云
+
+            except (ValueError, FileNotFoundError) as e:
+                # 弹出错误对话框，并隐藏点云窗口（保持 UI 一致）
+                self.show_error_dialog(
+                    parent=self,
+                    title="点云文件缺失",
+                    text="无法加载与当前图片同名的点云文件。",
+                    informative=str(e),
+                    detail=(
+                        "请确认：\n"
+                        "1) velodyne 目录与 image_k 目录同级；\n"
+                        "2) 点云文件名与图片文件名一致（仅扩展名不同）；\n"
+                        "   例如：\n"
+                        "   /.../image_2/000000.png\n"
+                        "   /.../velodyne/000000.bin"
+                    )
+                )
+                self.pointCloudWidget.setVisible(False)
+
+            
+    def _onViewRadioClicked(self, idx):
+        self._viewStack.setCurrentIndex(idx)
+        self.pointCloudWidget.setVisible(idx == 0)
+        if idx == 0:
+            self._schedulePointCloudReplot(0)
+
+    def loadPoint(self,pcd_path):
+        if not os.path.exists(pcd_path):
+            self.pointCloudWidget.setVisible(False)
+            return
+
+        # If a labeled 3D PLY exists for this image, show it instead
+        try:
+            ply_path = self.ann_index.resolve_ply3d(self.current_file)
+            if os.path.exists(ply_path):
+                self.load_ply_file(ply_path)
+                self._loadImageSeg()
+                return
+        except FileNotFoundError:
+            # No semantic PLY for current frame is expected in many cases.
+            # Fall back to raw point cloud silently.
+            pass
+        except Exception:
+            import traceback; traceback.print_exc()
+
+        # Fallback: show raw point cloud
+        point_cloud = np.fromfile(pcd_path, dtype=np.float32).reshape(-1, 4)
+        xyz = point_cloud[:, :3]
+        self.pointCloudWidget.plotPointCloud(xyz)
+        self.pointCloudWidget.setVisible(True)
+
+        # Load image segment result if available
+        self._loadImageSeg()
+
+    def _loadImageSeg(self):
+        try:
+            seg_path = self.ann_index.resolve_seg(self.current_file)
+            if os.path.exists(seg_path):
+                self.imageSegWidget.showImage(seg_path)
+                return
+        except (FileNotFoundError, Exception):
+            pass
+        self.imageSegWidget.clear()
+
+    def updateImageWithPoints(self, filePath):
+        base_pixmap = QPixmap(filePath)
+        scaled_pixmap = base_pixmap.scaled(
+            base_pixmap.size() * self.scale_factor,
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation
+        )
+
+        painter = QPainter(scaled_pixmap)
+        for entry in self.click_data:
+            x, y = entry["pos"]  # 原始图像下的坐标
+            x = int(x * self.scale_factor)
+            y = int(y * self.scale_factor)
+            label = entry["label"]
+            color = self.labels.get(label, QColor("red"))
+            pen = QPen(color)
+            pen.setWidth(2)
+            painter.setPen(pen)
+            painter.setBrush(color)
+            painter.drawEllipse(QPoint(x, y), 7, 7)
+        painter.end()
+
+        self.image_label.setPixmap(scaled_pixmap)
+
+
+    def openImageFromList(self, item, folder):
+        filePath = os.path.join(folder, item.text())
+        self.current_file = filePath
+
+        try:
+            # 尝试通过数据库解析标注路径
+            scatter_label_path = self.ann_index.resolve(filePath)
+            with open(scatter_label_path, 'r', encoding='utf-8') as f:
+                self.click_data = json.load(f)
+        except FileNotFoundError:
+            # 找不到映射：不报错，直接置空标注并继续加载图片
+            self.click_data = []
+        except Exception as e:
+            # 其他异常也不打断流程（可按需打印日志）
+            # print(f"[WARN] 加载标注失败: {e}")
+            self.click_data = []
+
+        self.loadImage(filePath)
+        self._populateAnnotationFiles()
+
+
+
+    def setLabel(self):
+        dialog = LabelDialog(self, config=self.config)
+        if dialog.exec_() == QDialog.Accepted:
+            self.labels.clear()
+            self.active_label = None
+            while self.labelList.count():
+                child = self.labelList.takeAt(0)
+                if child.widget():
+                    child.widget().deleteLater()
+
+            new_labels = dialog.getLabels()
+            config = LabelConfig(self.config.label_config)
+            config.update_label(new_labels) # 更新配置文件
+            for name, color in new_labels.items():
+                self.labels[name] = color
+                self.addLabelButton(name, color)
+
+    def addLabelButton(self, name, color):
+        btn = QPushButton(name)
+        btn.setStyleSheet(f"""
+                            QPushButton {{
+                            background-color: {color.name()};
+                            color: white;
+                            border: none;
+                            font-size: 22px;
+                            font-family: "Noto Sans CJK SC";
+                            border-radius: 10px;      /* 圆角半径，可调 */
+                            padding: 5px 10px;        /* 内边距，使按钮不显得紧凑 */
+                            }}
+                            QPushButton:hover {{
+                            background-color: {color.lighter(120).name()};
+                            }}
+                        """)
+        btn.setFixedSize(160, 70)  # 设置每个 label 按钮的大小
+        btn.clicked.connect(lambda _, n=name: self.setActiveLabel(n))
+        self.labelList.addWidget(btn)
+
+    def setActiveLabel(self, label):
+        self.active_label = label
+        self.statusBar().showMessage(f"Current label: {label}", 3000)
+
+    def removeLabelAtPosition(self, index):
+        # 从 click_data 中删除指定位置的点
+        removed_data = self.click_data.pop(index)
+        print(f"Removed label: {removed_data}")
+
+        # 更新图像上的点
+        self.updateImageWithPoints(self.current_file)
+
+
+    def imageClick(self, event):
+        
+        if self.drag_mode and event.button() == Qt.LeftButton:
+            self._drag_pos = event.globalPos()
+            return  # 拖动时不处理点标注
+        
+        if not self.active_label:
+            QMessageBox.warning(self, "No Label", "Please select a label first!")
+            return
+
+        label_size = self.image_label.size()            # QLabel 实际尺寸
+        pixmap = self.image_label.pixmap()
+        if pixmap is None:
+            return
+        pixmap_size = pixmap.size()                     # 当前 pixmap 的缩放后尺寸
+
+        # 计算 QLabel 中图像的居中偏移（白边）
+        x_offset = max(0, (label_size.width() - pixmap_size.width()) / 2)
+        y_offset = max(0, (label_size.height() - pixmap_size.height()) / 2)
+
+        # 鼠标坐标减去偏移，即为 pixmap 内部坐标
+        x_in_pixmap = event.pos().x() - x_offset
+        y_in_pixmap = event.pos().y() - y_offset
+
+        # 超出图像区域则不处理
+        if x_in_pixmap < 0 or y_in_pixmap < 0 or \
+        x_in_pixmap >= pixmap_size.width() or y_in_pixmap >= pixmap_size.height():
+            print("Click out of image bounds")
+            return
+
+        # 缩放后的坐标 → 原图坐标
+        scale_x = pixmap_size.width() / self.original_pixmap.width()
+        scale_y = pixmap_size.height() / self.original_pixmap.height()
+        x = int(x_in_pixmap / scale_x)
+        y = int(y_in_pixmap / scale_y)
+
+        # 判断是否点击已存在点
+        for i, data in enumerate(self.click_data):
+            if abs(data["pos"][0] - x) < 10 and abs(data["pos"][1] - y) < 10:
+                reply = QMessageBox.question(self, "Undo Click", "Do you want to remove this label?",
+                                            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reply == QMessageBox.Yes:
+                    self.removeLabelAtPosition(i)
+                    return
+
+        self.click_data.append({"pos": (x, y), "label": self.active_label})
+        print(f"Clicked at: ({x}, {y}) -> Label: {self.active_label}")
+        self.updateImageWithPoints(self.current_file)
+
+    def saveAnnotations(self):
+        if not self.click_data:
+            QMessageBox.warning(self, "No Data", "No annotations to save!")
+            return
+
+        try:
+            # 推荐默认文件名（例：04_cam2_000000.json）
+            default_name = self.ann_index.default_json_name(self.current_file)
+        except Exception as e:
+            QMessageBox.critical(self, "Save Error", f"生成默认文件名失败：\n{e}")
+            return
+
+        # 统一保存目录 = config.scatter_label
+        folder = getattr(self.config, "scatter_label", os.path.dirname(self.current_file))
+        os.makedirs(folder, exist_ok=True)
+
+
+
+        try:
+            # 已有映射则覆盖原 JSON，并自动更新数据库记录
+            save_path = self.ann_index.update(self.current_file, self.click_data)
+        except FileNotFoundError:
+            # 首次保存：用默认命名与 labels_root，写文件并入库
+            save_path = self.ann_index.save(self.current_file, self.click_data)
+        except Exception as e:
+            QMessageBox.critical(self, "Save Error", f"保存失败：\n{e}")
+            return
+
+        self.statusBar().showMessage(f"Annotation saved: {save_path}", 5000)
+
+
+
+        # 刷新 Annotation Files 列表
+        self._populateAnnotationFiles()
+
+
+    def loadAnnotations(self):
+        load_path, _ = QFileDialog.getOpenFileName(self, "Load Annotations", "", "JSON Files (*.json)")
+        if load_path:
+            with open(load_path, 'r') as f:
+                self.click_data = json.load(f)
+            self.updateImageWithPoints(self.current_file)
+            QMessageBox.information(self, "Loaded", f"Loaded annotations from {load_path}")
+
+    def _populateAnnotationFiles(self):
+        self.fileList.clear()
+        # 取一个图片路径用于定位数据库
+        ref_image = self.current_file
+        if not ref_image and self.imageFileList.count() > 0 and self.folderPath:
+            ref_image = os.path.join(self.folderPath, self.imageFileList.item(0).text())
+        if not ref_image:
+            return
+
+        # 当前图片对应的标注文件名（用于高亮）
+        current_json = None
+        if self.current_file:
+            try:
+                current_json = self.ann_index.default_json_name(self.current_file)
+            except Exception:
+                pass
+
+        json_rels = self.ann_index.list_annotations(ref_image)
+        for rel in json_rels:
+            basename = os.path.basename(rel)
+
+            # 自定义行 widget: [Label] [✕ Button]
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(4, 0, 4, 0)
+            row_layout.setSpacing(4)
+
+            label = QLabel(basename)
+            label.setStyleSheet("font: 12pt Arial;")
+            label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+
+            del_btn = QPushButton("✕")
+            del_btn.setFixedSize(22, 22)
+            del_btn.setStyleSheet(
+                "QPushButton { color: white; background: #E74C3C; border: none; border-radius: 3px; font-weight: bold; }"
+                "QPushButton:hover { background: #C0392B; }"
+            )
+            del_btn.clicked.connect(lambda checked, b=basename: self._deleteAnnotation(b))
+
+            row_layout.addWidget(label)
+            row_layout.addWidget(del_btn)
+
+            # 高亮当前图片对应的标注
+            if current_json and basename == current_json:
+                row_widget.setStyleSheet("background-color: #3399FF;")
+                label.setStyleSheet("font: 12pt Arial; color: white;")
+
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(row_widget.sizeHint().width(), 24))
+            self.fileList.addItem(item)
+            self.fileList.setItemWidget(item, row_widget)
+
+    def _deleteAnnotation(self, json_basename):
+        ref_image = self.current_file
+        if not ref_image and self.imageFileList.count() > 0 and self.folderPath:
+            ref_image = os.path.join(self.folderPath, self.imageFileList.item(0).text())
+        if not ref_image:
+            return
+
+        self.ann_index.delete_annotation(json_basename, ref_image)
+
+        # 如果删的是当前图片的标注，清空画面上的标注点
+        if self.current_file:
+            try:
+                cur_json = self.ann_index.default_json_name(self.current_file)
+                if cur_json == json_basename:
+                    self.click_data = []
+                    self.updateImageWithPoints(self.current_file)
+            except Exception:
+                pass
+
+        self._populateAnnotationFiles()
+        self.statusBar().showMessage(f"Deleted annotation: {json_basename}", 3000)
+
+    def load_ply_file(self, ply_path):
+        if os.path.exists(ply_path):
+            # 使用plyfile库读取PLY文件
+            ply_data = PlyData.read(ply_path)
+
+            # 获取XYZ和RGB信息
+            xyz = np.vstack([ply_data['vertex']['x'], ply_data['vertex']['y'], ply_data['vertex']['z']]).T
+            colors = np.vstack([ply_data['vertex']['red'], ply_data['vertex']['green'], ply_data['vertex']['blue']]).T
+
+            # 在PointCloudWidget中显示点云
+            self.pointCloudWidget.plotPointCloud(xyz, colors)
+
+            # 确保显示
+            self.pointCloudWidget.setVisible(True)
+        else:
+            print(f"PLY文件 {ply_path} 不存在")            
+            
+            
+    def segment_image(self):
+        if not getattr(self, 'current_file', None) or not os.path.exists(self.current_file):
+            QMessageBox.warning(self, "No Image", "Please open an image first!")
+            return
+        sam = SAMWrapper(self.config.sam_checkpoint)
+        save_path = sam.segment_to_file(self.current_file)
+        self.loadImage(save_path, is_current_file=False)
+        QMessageBox.information(self, "Segmentation", f"Segmented image saved and loaded from:\n{save_path}")
+
+    def optical_flow(self):
+        
+        if not getattr(self, 'current_file', None):
+            return
+        try:
+            self.statusBar().showMessage("Running Optical Flow...")
+            QApplication.processEvents()
+            run_optical_flow(self.current_file, self.config, self)
+            self.statusBar().showMessage("Optical flow propagation completed!", 5000)
+            self._populateAnnotationFiles()
+        except Exception as e:
+            QMessageBox.critical(self, "Optical Flow Error", str(e))
+
+
+    def auto_annotate(self):
+        """使用 Grounding DINO 自动生成散点标注，追加到当前 click_data。"""
+        if not getattr(self, 'current_file', None) or not os.path.exists(self.current_file):
+            QMessageBox.warning(self, "No Image", "Please open an image first!")
+            return
+
+        label_names = list(self.labels.keys())
+        if not label_names:
+            QMessageBox.warning(self, "No Labels", "Please set labels first!")
+            return
+
+        try:
+            new_points = auto_annotator.detect(
+                self.current_file, label_names, self.config
+            )
+        except (ImportError, FileNotFoundError) as e:
+            QMessageBox.critical(self, "Auto Annotate Error", str(e))
+            return
+        except Exception as e:
+            QMessageBox.critical(self, "Auto Annotate Error",
+                                 f"Grounding DINO inference failed:\n{e}")
+            return
+
+        if not new_points:
+            QMessageBox.information(self, "Auto Annotate",
+                                    "No instances detected in the current image.")
+            return
+
+        self.click_data.extend(new_points)
+        self.updateImageWithPoints(self.current_file)
+        QMessageBox.information(
+            self, "Auto Annotate",
+            f"Detected {len(new_points)} scatter points.\n"
+            f"Total annotations: {len(self.click_data)}\n\n"
+            "You can now review, add, or remove points manually."
+        )
+
+    def semantic_segment(self):
+        if not getattr(self, 'current_file', None):
+            QMessageBox.warning(self, "No Image", "Please open an image first!")
+            return
+
+        # 在主线程预检查 2D 标签目录（可能弹窗）
+        save_dir_2d = ensure_dir_exists(self.config.label_2D, "2D 标签目录", parent=self)
+        if not save_dir_2d:
+            return
+
+        # 禁用按钮防止重复触发
+        self.btnSemantic.setEnabled(False)
+        self.statusBar().showMessage("LiDAR Segment running...")
+
+        pipeline = SemanticPipeline(self.config)
+        self._sem_worker = SemanticWorker(
+            pipeline, self.current_file, self.ann_index, save_dir_2d
+        )
+        # 记住当前文件，回调时需要
+        self._sem_image_path = self.current_file
+        self._sem_worker.finished.connect(self._on_semantic_done)
+        self._sem_worker.error.connect(self._on_semantic_error)
+        self._sem_worker.start()
+
+    def _on_semantic_done(self, result: dict):
+        """LiDAR Segment 完成后在主线程回调（不打断用户标注）。"""
+        self.btnSemantic.setEnabled(True)
+
+        img_vis  = result.get("img_vis", "")
+        ply_path = result.get("ply_path")
+        fname = os.path.basename(self._sem_image_path)
+
+        # 仅在状态栏提示，不弹窗、不切换图片
+        parts = [f"LiDAR Segment done: {fname}"]
+        if img_vis:
+            parts.append(f"2D -> {os.path.basename(img_vis)}")
+        if ply_path:
+            parts.append(f"3D -> {os.path.basename(ply_path)}")
+        self.statusBar().showMessage("  |  ".join(parts), 15000)
+
+        # 标记已处理的图像（列表变灰）
+        for index in range(self.imageFileList.count()):
+            item = self.imageFileList.item(index)
+            if item.text() == fname:
+                item.setForeground(QColor(169, 169, 169))
+                break
+
+    def _on_semantic_error(self, msg: str):
+        """LiDAR Segment 出错后在主线程回调（不打断用户标注）。"""
+        self.btnSemantic.setEnabled(True)
+        self.statusBar().showMessage(f"LiDAR Segment error: {msg}", 15000)           
+    # read_calib / select_points_in_frustum → 用 core.geometry 的实现

@@ -1,0 +1,54 @@
+# ScatterLabel 依赖列表
+# 运行环境: conda activate ScatterLabel
+# Python 3.10, CUDA 11.8
+#
+# PyTorch 需单独安装（与 CUDA 版本绑定）：
+#   pip install torch==2.0.1+cu118 torchvision==0.15.2+cu118 torchaudio==2.0.2+cu118 \
+#       --extra-index-url https://download.pytorch.org/whl/cu118
+# 国内离线安装方式：从 https://download.pytorch.org/whl/cu118 下载 whl 后 pip install *.whl
+
+torch==2.0.1
+torchvision==0.15.2
+torchaudio==2.0.2
+
+# GUI
+PyQt5==5.15.11
+
+# 图像处理（使用 headless 版本，避免与 PyQt5 的 Qt 插件冲突）
+opencv-python-headless==4.11.0.86
+Pillow==10.4.0
+scikit-image==0.22.0
+
+# 数值计算
+numpy==1.26.4
+scipy==1.15.3
+matplotlib==3.10.8
+
+# 点云 / 3D
+open3d==0.17.0
+plyfile==1.0.3
+
+# 几何
+Shapely==1.8.5
+
+# CRF 后处理（需从源码编译）
+# pip install git+https://github.com/lucasb-eyer/pydensecrf.git
+pydensecrf
+
+# PNG 读写（CRF/projector.py 使用）
+pypng
+
+# 配置文件
+PyYAML==6.0.3
+
+# Grounding DINO 自动散点标注
+# 从源码安装:
+#   cd GroundingDINO && pip install -e . --no-build-isolation
+# 注意: 需先安装 setuptools<70 以保留 pkg_resources
+transformers==4.36.2
+safetensors==0.4.2
+timm==1.0.26
+supervision>=0.22.0
+pycocotools==2.0.11
+addict==2.4.0
+yapf==0.43.0

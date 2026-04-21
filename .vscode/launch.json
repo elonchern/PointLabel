@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug ScatterLabel (VNC)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "ScatterLabel.app",
+      "console": "integratedTerminal",
+      "cwd":  "${workspaceFolder}/..",
+      "env": {
+        "DISPLAY": ":2",
+        "QT_QPA_PLATFORM_PLUGIN_PATH": "/home/elon/.conda/envs/elon_clone/lib/python3.8/site-packages/PyQt5/plugins/platforms",
+        "LIBGL_ALWAYS_INDIRECT": "1",
+        "LIBGL_DRIVERS_PATH": "/usr/lib/x86_64-linux-gnu/dri",
+        "FONTCONFIG_PATH": "/etc/fonts"
+      },
+      "justMyCode": false
+    }
+  ]
+}
