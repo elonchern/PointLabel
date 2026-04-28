@@ -1,6 +1,6 @@
-# ScatterLabel
+# PointLabel
 
-**ScatterLabel** is a semi-automatic 3D point cloud semantic annotation tool built with PyQt5. It combines click-based image segmentation (SAM), optical flow propagation (GMFlow), open-vocabulary detection (Grounding DINO), and 2D-to-3D label lifting to streamline LiDAR semantic annotation for autonomous driving datasets.
+**PointLabel** is a semi-automatic 3D point cloud semantic annotation tool built with PyQt5. It combines click-based image segmentation (SAM), optical flow propagation (GMFlow), open-vocabulary detection (Grounding DINO), and 2D-to-3D label lifting to streamline LiDAR semantic annotation for autonomous driving datasets.
 
 ---
 

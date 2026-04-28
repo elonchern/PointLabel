@@ -10,3 +10,10 @@ checkpoint/*
 
 # 忽略 deb 安装包
 *.deb
+
+mask_try/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
