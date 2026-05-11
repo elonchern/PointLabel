@@ -4,6 +4,21 @@
 
 ---
 
+## What's New in v1.1.0
+
+- **Repair Mask Toolbar** — Floating dock toolbar for fixing 2D segmentation errors after running `LiDAR Segment`.
+  - **Selection tools**: Rectangle / Lasso to mark a region of interest.
+  - **Repair tools**:
+    - *Clear* — wipe labels inside the selection.
+    - *Assign* — fill the selection with the currently active label.
+    - *SAM* — refine the boundary inside the selection with click-based SAM (left = positive, right = negative; click an existing dot to remove it).
+  - *Commit* writes back the edited `.npy` (with a `.npy.bak` backup); *Rollback* restores the original; *Exit* leaves repair mode.
+- **Raw 2D Label Persistence** — `LiDAR Segment` now also saves the raw class-id map as `.npy` and registers it via `DatasetIndex.upsert_seg2d_raw`, so the repair tool can load and edit it.
+- **Overlay Alpha Slider** — `Settings → Parameters` adds a live α slider for the segmentation overlay; the main image refreshes in real time.
+- **SAM Image Cache** — `SAMWrapper.set_image_cached` avoids redundant `predictor.set_image` calls during repeated SAM clicks on the same frame.
+
+---
+
 ## Features
 
 - **Click-based Instance Labeling** — Click on objects in camera images to assign semantic labels interactively.
@@ -235,7 +250,8 @@ python -m ScatterLabel.app
 5. **Image Segment** (`Tools → Image Segment`) — Run SAM segmentation on the current image.
 6. **Propagate with Optical Flow** (`Tools → Optical Flow`) — Propagate scatter labels to neighboring frames using GMFlow.
 7. **LiDAR Segment** (`Tools → LiDAR Segment`) — Run the full 2D→3D pipeline to generate semantic labels on the point cloud.
-8. **Save / Load Annotations** — Use `File → Save Annotations` / `Load Annotations`.
+8. **Repair Mask** (`Tools → Repair Mask`) — Open the floating repair toolbar to fix 2D segmentation errors with Lasso/Rect + Clear/Assign/SAM, then *Commit* (auto `.bak` backup) or *Rollback*.
+9. **Save / Load Annotations** — Use `File → Save Annotations` / `Load Annotations`.
 
 ---
 

@@ -149,7 +149,20 @@ class ScatterLabel(QMainWindow):
         autoAnnotateAction.setFont(font)
         autoAnnotateAction.triggered.connect(self.auto_annotate)
         toolMenu.addAction(autoAnnotateAction)
-        
+
+        repairAction = QAction("Repair Mask", self)
+        repairAction.setFont(font)
+        repairAction.triggered.connect(self.enterRepairMode)
+        toolMenu.addAction(repairAction)
+
+        viewMenu = menubar.addMenu("View")
+        repairToolbarAction = QAction("Repair Toolbar", self)
+        repairToolbarAction.setFont(font)
+        repairToolbarAction.setCheckable(True)
+        repairToolbarAction.toggled.connect(self._toggle_repair_toolbar)
+        viewMenu.addAction(repairToolbarAction)
+        self._repairToolbarAction = repairToolbarAction
+
         settingsAction = QAction("Parameters", self)
         settingsAction.setFont(font)
         settingsAction.triggered.connect(self.show_settings_dialog)
@@ -391,8 +404,22 @@ class ScatterLabel(QMainWindow):
             r, g, b = item.get("color", [128, 128, 128])  # 默认 gray
             color = QColor(r, g, b)
             self.labels[name] = color
-            self.addLabelButton(name, color)        
-        
+            self.addLabelButton(name, color)
+        # 缓存 id-indexed RGB 颜色表 + name->id 映射，用于 Repair Mask overlay
+        try:
+            _items = config.get_labels()
+            _max_id = max(int(it.get("id", 0)) for it in _items) if _items else 0
+            self._label_colormap = np.zeros((_max_id + 1, 3), dtype=np.uint8)
+            self._label_name_to_id = {}
+            for it in _items:
+                _r, _g, _b = it.get("color", [128, 128, 128])
+                _id = int(it.get("id", 0))
+                self._label_colormap[_id] = (int(_r), int(_g), int(_b))
+                self._label_name_to_id[it.get("name", "")] = _id
+        except Exception:
+            self._label_colormap = np.zeros((1, 3), dtype=np.uint8)
+            self._label_name_to_id = {}
+
     def _onPointCloudDockFloat(self, floating):
         if self._viewBtnGroup.checkedId() != 0:
             return
@@ -467,6 +494,16 @@ class ScatterLabel(QMainWindow):
         if obj is self:
             return super().eventFilter(obj, e)
 
+        # Repair mode hijacks mouse events on the image label
+        if getattr(self, "_in_repair_mode", False) and obj is self.image_label:
+            et = e.type()
+            if et == QEvent.MouseButtonPress:
+                self._repair_mouse_press(e); return True
+            if et == QEvent.MouseMove:
+                self._repair_mouse_move(e); return True
+            if et == QEvent.MouseButtonRelease:
+                self._repair_mouse_release(e); return True
+
         tip = self._toolTip
         if e.type() == QEvent.Enter:
             tip.setText(obj.toolTip())
@@ -492,15 +529,27 @@ class ScatterLabel(QMainWindow):
     def show_settings_dialog(self):
         # 弹出设置对话框
         dialog = SettingsDialog(self.config, self)
+        # 拖动 α 滑块时实时重画主图叠加
+        dialog.alphaChanged.connect(self._on_overlay_alpha_changed)
         if dialog.exec_() == QDialog.Accepted:
-            
-            
             # 使用 PathConfig 类加载和更新路径配置
             cfg = ParameterConfig(self.config.parameter_config)
             cfg.update(dialog.get_inputs(), deep=True)
-           
+            # 同步到运行中配置
+            try:
+                self.config.seg_overlay_alpha = float(cfg.get("seg_overlay_alpha", 0.5))
+            except Exception:
+                pass
             # 保存到原始 YAML 文件
             cfg.save(create_missing_dirs=True)
+
+    def _on_overlay_alpha_changed(self, alpha):
+        try:
+            self.config.seg_overlay_alpha = float(alpha)
+        except Exception:
+            return
+        if getattr(self, "current_file", None):
+            self.loadImage(self.current_file)
 
     
     def openFile(self):
@@ -573,8 +622,8 @@ class ScatterLabel(QMainWindow):
 
 
     def loadImage(self, filePath, is_current_file=True):
-        # 显示图片
-        self.original_pixmap = QPixmap(filePath)  # 保存原图
+        # 显示图片：若有 raw 2D 标签 .npy，则按 α 半透明叠加
+        self.original_pixmap = self._buildOverlayPixmap(filePath, is_current_file)
         scaled_pixmap = self.original_pixmap.scaled(
             self.original_pixmap.size() * self.scale_factor,
             Qt.KeepAspectRatio,
@@ -1054,3 +1103,467 @@ class ScatterLabel(QMainWindow):
         self.btnSemantic.setEnabled(True)
         self.statusBar().showMessage(f"LiDAR Segment error: {msg}", 15000)           
     # read_calib / select_points_in_frustum → 用 core.geometry 的实现
+
+    def _buildOverlayPixmap(self, filePath, is_current_file=True):
+        """图层叠加：
+        - 底层：散点合成 PNG（resolve_seg），若不存在则用原图
+        - 顶层：seg2d_raw 的 .npy 类别图，按 LabelConfig 颜色表渲染，
+          以 ``self.config.seg_overlay_alpha`` 半透明叠加（class_id==0 不叠加）
+        """
+        try:
+            import cv2
+            from PyQt5.QtGui import QImage
+
+            raw_npy = None
+            if is_current_file and getattr(self, "ann_index", None) is not None:
+                try:
+                    raw_npy = self.ann_index.resolve_seg2d_raw(filePath)
+                except Exception:
+                    raw_npy = None
+
+            # 底层：始终用原图，分割结果以 α 半透明叠加
+            base_bgr = cv2.imread(filePath)
+            if base_bgr is None:
+                return QPixmap(filePath)
+
+            # 顶层：seg2d_raw 渲染并按 α 半透明叠加
+            if raw_npy and os.path.isfile(raw_npy):
+                class_map = np.load(raw_npy)
+                if class_map.ndim == 3:
+                    class_map = class_map[0] if class_map.shape[0] == 1 else class_map[..., 0]
+                assert class_map.shape[:2] == base_bgr.shape[:2], (
+                    f"Seg overlay shape {class_map.shape[:2]} does not match image {base_bgr.shape[:2]}: {raw_npy}"
+                )
+                cmap = getattr(self, "_label_colormap", None)
+                if cmap is not None and len(cmap) > 0:
+                    try:
+                        alpha = float(self.config.get("seg_overlay_alpha", 0.5))
+                    except Exception:
+                        alpha = 0.5
+                    alpha = max(0.0, min(1.0, alpha))
+
+                    idx = np.clip(class_map.astype(np.int32), 0, len(cmap) - 1)
+                    seg_bgr = cmap[idx][..., ::-1]                       # RGB -> BGR
+                    mask = (class_map > 0)[..., None]
+                    base_bgr = np.where(
+                        mask,
+                        (base_bgr.astype(np.float32) * (1.0 - alpha)
+                         + seg_bgr.astype(np.float32) * alpha).astype(np.uint8),
+                        base_bgr,
+                    )
+
+            rgb = cv2.cvtColor(base_bgr, cv2.COLOR_BGR2RGB)
+            h, w, _ = rgb.shape
+            qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+            return QPixmap.fromImage(qimg)
+        except AssertionError:
+            raise
+        except Exception:
+            import traceback; traceback.print_exc()
+        return QPixmap(filePath)
+
+    def enterRepairMode(self):
+        if not getattr(self, "current_file", None):
+            QMessageBox.warning(self, "No Image", "Please open an image first!")
+            return
+        try:
+            raw_npy = self.ann_index.resolve_seg2d_raw(self.current_file)
+        except Exception:
+            raw_npy = None
+        if not raw_npy or not os.path.isfile(raw_npy):
+            QMessageBox.warning(
+                self, "No Segmentation",
+                "No segmentation .npy found for the current image.\n"
+                "Run 'Tools → Image Segment' (or 2D Semantic) first."
+            )
+            return
+
+        try:
+            from .services.repair_session import RepairSession
+            self._repair_session = RepairSession(raw_npy, self.current_file)
+        except Exception as e:
+            QMessageBox.critical(self, "Repair Error",
+                                 f"Failed to open repair session:\n{e}")
+            return
+
+        if not hasattr(self, "_repair_toolbar") or self._repair_toolbar is None:
+            from .ui.repair_toolbar import RepairToolbar
+            icon_dir = os.path.join(os.path.dirname(__file__), "resource", "icon")
+            self._repair_toolbar = RepairToolbar(icon_dir, self)
+            self._repair_toolbar.commitRequested.connect(self._repairCommit)
+            self._repair_toolbar.rollbackRequested.connect(self._repairRollback)
+            self._repair_toolbar.exitRequested.connect(self.exitRepairMode)
+            self._repair_toolbar.repairToolChanged.connect(self._onRepairToolChanged)
+            self._repair_toolbar.selectToolChanged.connect(self._onRepairToolChanged)
+            self._repair_toolbar.visibilityChanged.connect(
+                lambda vis: (
+                    self._repairToolbarAction.blockSignals(True),
+                    self._repairToolbarAction.setChecked(vis),
+                    self._repairToolbarAction.blockSignals(False),
+                )
+            )
+            self.addDockWidget(Qt.TopDockWidgetArea, self._repair_toolbar)
+        self._repair_toolbar.clearChecks()
+        self._repair_toolbar.show()
+        self._repair_toolbar.setFloating(True)
+        try:
+            self._repairToolbarAction.blockSignals(True)
+            self._repairToolbarAction.setChecked(True)
+            self._repairToolbarAction.blockSignals(False)
+        except Exception:
+            pass
+
+        # Hijack mouse events on image_label via eventFilter
+        self._in_repair_mode = True
+        self.image_label.installEventFilter(self)
+        self._repair_pending_selection = None  # ('rect'|'lasso', [(x,y), ...])
+        self._repair_drawing = False
+        self._build_repair_pixmap()
+        self.statusBar().showMessage("Repair mode: ON", 3000)
+
+    def exitRepairMode(self):
+        if not getattr(self, "_in_repair_mode", False):
+            return
+        self._in_repair_mode = False
+        try:
+            self.image_label.removeEventFilter(self)
+        except Exception:
+            pass
+        self._repair_session = None
+        self._repair_pending_selection = None
+        self._repair_drawing = False
+        if hasattr(self, "_repair_toolbar") and self._repair_toolbar:
+            self._repair_toolbar.hide()
+        # Reload image normally so overlay reflects on-disk state
+        if getattr(self, "current_file", None):
+            try:
+                self.loadImage(self.current_file)
+            except Exception:
+                pass
+        self.statusBar().showMessage("Repair mode: OFF", 3000)
+
+    def _toggle_repair_toolbar(self, on: bool):
+        # Keep "toolbar visible" and "repair mode active" in sync, so that
+        # re-opening the toolbar via the View menu after Exit also re-installs
+        # the image_label event filter (otherwise selection tools won't work).
+        if on:
+            if not getattr(self, "_in_repair_mode", False):
+                self.enterRepairMode()
+            elif hasattr(self, "_repair_toolbar") and self._repair_toolbar is not None:
+                self._repair_toolbar.show()
+        else:
+            if getattr(self, "_in_repair_mode", False):
+                self.exitRepairMode()
+            elif hasattr(self, "_repair_toolbar") and self._repair_toolbar is not None:
+                self._repair_toolbar.hide()
+
+    def _onRepairToolChanged(self, tool):
+        # Switching tool ends the current SAM session (commits its result)
+        s = getattr(self, "_repair_session", None)
+        if s is not None:
+            s.end_sam_session()
+        tb = getattr(self, "_repair_toolbar", None)
+        if tb is None:
+            return
+        # Cross-group exclusivity: picking a repair tool must release the
+        # selection tool (otherwise the next mouse click on the image would
+        # start drawing a new selection instead of triggering the repair op).
+        if tool in ("lasso", "rect"):
+            tb.uncheckRepairTools()
+            return
+        if tool in ("clear", "assign", "sam"):
+            tb.uncheckSelectionTools()
+        # Clear / Assign are immediate-action: execute as soon as the button
+        # is picked, provided a selection has already been committed.
+        if s is None or not s.has_selection():
+            return
+        if tool == "clear":
+            s.apply_clear()
+            self._build_repair_pixmap()
+        elif tool == "assign":
+            lid = self._current_label_id()
+            if lid is None:
+                self.statusBar().showMessage("Select a label first.", 3000)
+                return
+            s.apply_assign(lid)
+            self._build_repair_pixmap()
+
+    def _ensure_repair_sam(self):
+        if getattr(self, "_repair_sam", None) is None:
+            self.statusBar().showMessage("Loading SAM model...", 3000)
+            QApplication.processEvents()
+            self._repair_sam = SAMWrapper(self.config.sam_checkpoint)
+
+    def _current_label_id(self):
+        name = getattr(self, "active_label", None)
+        if not name:
+            return None
+        m = getattr(self, "_label_name_to_id", None) or {}
+        return m.get(name)
+
+    def _repairCommit(self):
+        s = getattr(self, "_repair_session", None)
+        if s is None:
+            return
+        try:
+            path = s.commit()
+            self.statusBar().showMessage(
+                f"Repair committed: {os.path.basename(path)} (.bak saved)", 5000
+            )
+            self._build_repair_pixmap()
+        except Exception as e:
+            QMessageBox.critical(self, "Commit Error", str(e))
+
+    def _repairRollback(self):
+        s = getattr(self, "_repair_session", None)
+        if s is None:
+            return
+        s.rollback()
+        self._build_repair_pixmap()
+        self.statusBar().showMessage("Repair rolled back to original", 3000)
+
+    # ------------------------------------------------------------------
+    # Coordinate transform & rendering
+    # ------------------------------------------------------------------
+    def _screen_to_image(self, pos):
+        """QLabel-local mouse pos -> original image (int x, int y) or None."""
+        label_size = self.image_label.size()
+        pixmap = self.image_label.pixmap()
+        if pixmap is None or getattr(self, "original_pixmap", None) is None:
+            return None
+        pixmap_size = pixmap.size()
+        x_off = max(0, (label_size.width() - pixmap_size.width()) / 2)
+        y_off = max(0, (label_size.height() - pixmap_size.height()) / 2)
+        x_in = pos.x() - x_off
+        y_in = pos.y() - y_off
+        if (x_in < 0 or y_in < 0 or
+                x_in >= pixmap_size.width() or y_in >= pixmap_size.height()):
+            return None
+        sx = pixmap_size.width() / self.original_pixmap.width()
+        sy = pixmap_size.height() / self.original_pixmap.height()
+        return int(x_in / sx), int(y_in / sy)
+
+    def _build_repair_pixmap(self):
+        """Render image + working_label overlay + selection + SAM points."""
+        import cv2
+        from PyQt5.QtGui import QImage
+        s = self._repair_session
+        if s is None:
+            return
+        base_bgr = s.image_bgr.copy()
+        cmap = getattr(self, "_label_colormap", None)
+        if cmap is not None and len(cmap) > 0:
+            try:
+                alpha = float(self.config.get("seg_overlay_alpha", 0.5))
+            except Exception:
+                alpha = 0.5
+            alpha = max(0.0, min(1.0, alpha))
+            label = s.working_label
+            idx = np.clip(label.astype(np.int32), 0, len(cmap) - 1)
+            seg_bgr = cmap[idx][..., ::-1]
+            m = (label > 0)[..., None]
+            base_bgr = np.where(
+                m,
+                (base_bgr.astype(np.float32) * (1.0 - alpha)
+                 + seg_bgr.astype(np.float32) * alpha).astype(np.uint8),
+                base_bgr,
+            )
+        rgb = cv2.cvtColor(base_bgr, cv2.COLOR_BGR2RGB)
+        h, w, _ = rgb.shape
+        qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        self.original_pixmap = QPixmap.fromImage(qimg)
+        scaled = self.original_pixmap.scaled(
+            self.original_pixmap.size() * self.scale_factor,
+            Qt.KeepAspectRatio, Qt.SmoothTransformation,
+        )
+        # Overlay: pending selection / committed selection outline / SAM points
+        painter = QPainter(scaled)
+        try:
+            sf = self.scale_factor
+            # Pending (drawing in-progress)
+            pend = getattr(self, "_repair_pending_selection", None)
+            if pend is not None:
+                kind, pts = pend
+                pen = QPen(QColor(255, 220, 0)); pen.setWidth(2); pen.setStyle(Qt.DashLine)
+                painter.setPen(pen); painter.setBrush(Qt.NoBrush)
+                if kind == 'rect' and len(pts) == 2:
+                    from PyQt5.QtCore import QRect
+                    p1 = QPoint(int(pts[0][0]*sf), int(pts[0][1]*sf))
+                    p2 = QPoint(int(pts[1][0]*sf), int(pts[1][1]*sf))
+                    painter.drawRect(QRect(p1, p2).normalized())
+                elif kind == 'lasso' and len(pts) >= 2:
+                    qpts = [QPoint(int(x*sf), int(y*sf)) for (x, y) in pts]
+                    for i in range(len(qpts)-1):
+                        painter.drawLine(qpts[i], qpts[i+1])
+            elif s.has_selection():
+                pen = QPen(QColor(255, 220, 0)); pen.setWidth(2); pen.setStyle(Qt.DashLine)
+                painter.setPen(pen); painter.setBrush(Qt.NoBrush)
+                mask_u8 = (s.selection_mask.astype(np.uint8) * 255)
+                contours, _ = cv2.findContours(
+                    mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+                )
+                for cnt in contours:
+                    qpts = [
+                        QPoint(int(p[0][0]*sf), int(p[0][1]*sf)) for p in cnt
+                    ]
+                    if len(qpts) < 2:
+                        continue
+                    for i in range(len(qpts)):
+                        painter.drawLine(qpts[i], qpts[(i+1) % len(qpts)])
+            # SAM tmp points —— 正样本: 当前标签色实心圆; 负样本: 红色空心 + ✕
+            _pos_color = self.labels.get(
+                getattr(self, "active_label", None), QColor(0, 255, 0)
+            )
+            _neg_color = QColor(255, 0, 0)
+            _sam_labels = getattr(s, "sam_labels", [1] * len(s.sam_points))
+            for (x, y), lab in zip(s.sam_points, _sam_labels):
+                cx, cy = int(x * sf), int(y * sf)
+                if lab:
+                    painter.setBrush(_pos_color)
+                    painter.setPen(QPen(_pos_color.darker(150), 2))
+                    painter.drawEllipse(QPoint(cx, cy), 5, 5)
+                else:
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(_neg_color, 2))
+                    painter.drawEllipse(QPoint(cx, cy), 5, 5)
+                    painter.drawLine(cx - 4, cy - 4, cx + 4, cy + 4)
+                    painter.drawLine(cx - 4, cy + 4, cx + 4, cy - 4)
+        finally:
+            painter.end()
+        self.image_label.setPixmap(scaled)
+
+    # ------------------------------------------------------------------
+    # Mouse handlers (called from eventFilter)
+    # ------------------------------------------------------------------
+    def _repair_mouse_press(self, event):
+        # SAM-assisted 修复模式下，右键 = 负样本点；其他工具仍只接受左键
+        rep_tool_pre = self._repair_toolbar.currentRepairTool()
+        if event.button() == Qt.RightButton:
+            if rep_tool_pre != 'sam':
+                return
+        elif event.button() != Qt.LeftButton:
+            return
+        pos = self._screen_to_image(event.pos())
+        if pos is None:
+            return
+        x, y = pos
+        sel_tool = self._repair_toolbar.currentSelectTool()
+        rep_tool = rep_tool_pre
+        s = self._repair_session
+
+        # Selection drawing takes priority when a selection tool is active
+        if sel_tool in ('lasso', 'rect'):
+            self._repair_drawing = True
+            if sel_tool == 'rect':
+                self._repair_pending_selection = ('rect', [(x, y), (x, y)])
+            else:
+                self._repair_pending_selection = ('lasso', [(x, y)])
+            self._build_repair_pixmap()
+            return
+
+        if rep_tool == 'clear':
+            if not s.has_selection():
+                self.statusBar().showMessage("Draw a selection first.", 3000); return
+            s.apply_clear()
+            self._build_repair_pixmap()
+            return
+
+        if rep_tool == 'assign':
+            lid = self._current_label_id()
+            if lid is None:
+                self.statusBar().showMessage("Select a label first.", 3000); return
+            if not s.has_selection():
+                self.statusBar().showMessage("Draw a selection first.", 3000); return
+            s.apply_assign(lid)
+            self._build_repair_pixmap()
+            return
+
+        if rep_tool == 'sam':
+            lid = self._current_label_id()
+            if lid is None:
+                self.statusBar().showMessage("Select a label first.", 3000); return
+            if not s.has_selection():
+                self.statusBar().showMessage("Draw a selection first.", 3000); return
+            try:
+                self._ensure_repair_sam()
+                if s.sam_baseline is None:
+                    s.begin_sam_session()
+
+                pt_label = 1 if event.button() == Qt.LeftButton else 0
+
+                # 命中已有提示点 → 取消该点（正/负点统一阈值），否则新增
+                hit_idx = -1
+                hit_r2 = 8 * 8  # 8 px 命中半径
+                for i, (px, py) in enumerate(s.sam_points):
+                    if (px - x) * (px - x) + (py - y) * (py - y) <= hit_r2:
+                        hit_idx = i
+                        break
+                if hit_idx >= 0:
+                    s.sam_points.pop(hit_idx)
+                    s.sam_labels.pop(hit_idx)
+                else:
+                    s.add_sam_point(x, y, pt_label)
+
+                if not s.sam_points:
+                    # 没有提示点了：恢复到 baseline，不调用 SAM
+                    s.working_label = s.sam_baseline.copy()
+                    self._build_repair_pixmap()
+                    return
+
+                if sum(s.sam_labels) == 0:
+                    # 仅有负样本点：跳过预测，恢复 baseline 并提示
+                    s.working_label = s.sam_baseline.copy()
+                    self.statusBar().showMessage(
+                        "需要至少一个正样本点（左键）", 3000,
+                    )
+                    self._build_repair_pixmap()
+                    return
+
+                self._repair_sam.set_image_cached(s.image_bgr, s.image_path)
+                mask = self._repair_sam.predict_with_points(
+                    s.sam_points, list(s.sam_labels)
+                )
+                s.apply_sam_mask(mask, lid)
+                self._build_repair_pixmap()
+            except Exception as e:
+                self.statusBar().showMessage(f"SAM error: {e}", 5000)
+            return
+
+    def _repair_mouse_move(self, event):
+        if not getattr(self, "_repair_drawing", False):
+            return
+        pos = self._screen_to_image(event.pos())
+        if pos is None:
+            return
+        kind, pts = self._repair_pending_selection
+        if kind == 'rect':
+            self._repair_pending_selection = ('rect', [pts[0], pos])
+        else:  # lasso
+            pts.append(pos)
+        self._build_repair_pixmap()
+
+    def _repair_mouse_release(self, event):
+        if not getattr(self, "_repair_drawing", False):
+            return
+        if event.button() != Qt.LeftButton:
+            return
+        self._repair_drawing = False
+        kind, pts = self._repair_pending_selection
+        self._repair_pending_selection = None
+        s = self._repair_session
+        H, W = s.H, s.W
+        mask = np.zeros((H, W), dtype=bool)
+        if kind == 'rect' and len(pts) == 2:
+            x1, y1 = pts[0]; x2, y2 = pts[1]
+            x1, x2 = sorted((max(0, min(W, x1)), max(0, min(W, x2))))
+            y1, y2 = sorted((max(0, min(H, y1)), max(0, min(H, y2))))
+            if x2 > x1 and y2 > y1:
+                mask[y1:y2, x1:x2] = True
+        elif kind == 'lasso' and len(pts) >= 3:
+            import cv2
+            poly = np.array(pts, dtype=np.int32).reshape((-1, 1, 2))
+            m = np.zeros((H, W), dtype=np.uint8)
+            cv2.fillPoly(m, [poly], 255)
+            mask = m.astype(bool)
+        s.set_selection(mask if mask.any() else None)
+        self._build_repair_pixmap()

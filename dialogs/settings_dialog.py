@@ -1,10 +1,12 @@
 # scatterlabel/dialogs/settings_dialog.py
 import os
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QListWidget, QStackedWidget,QMessageBox,
-    QDialogButtonBox, QWidget, QFormLayout, QSpinBox, QCheckBox, QComboBox, QPushButton, QLabel, QFileDialog, QGridLayout, QGroupBox)
+    QDialogButtonBox, QWidget, QFormLayout, QSpinBox, QCheckBox, QComboBox, QPushButton, QLabel, QFileDialog, QGridLayout, QGroupBox, QSlider)
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, pyqtSignal
 class SettingsDialog(QDialog):
+    alphaChanged = pyqtSignal(float)
+
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
@@ -97,6 +99,7 @@ class SettingsDialog(QDialog):
             "save_opt_flow": save_opt_flow,
             "save_depth": save_depth,
             "save_visibility": save_visibility,
+            "seg_overlay_alpha": float(self.slider_alpha.value()) / 100.0 if hasattr(self, "slider_alpha") else 0.5,
         }
     def create_general_settings(self):
         w = QWidget()
@@ -115,6 +118,29 @@ class SettingsDialog(QDialog):
         self.iterations_spin.setValue(default_iters)
         self.iterations_spin.setToolTip("Iterations (1–30)")
         form.addRow("Iterations:", self.iterations_spin)
+
+        # ===== Seg Overlay Alpha (0.00–1.00) =====
+        try:
+            default_alpha = float(getattr(self.config, "seg_overlay_alpha", 0.5))
+        except Exception:
+            default_alpha = 0.5
+        default_alpha = max(0.0, min(1.0, default_alpha))
+        alpha_row = QHBoxLayout()
+        self.slider_alpha = QSlider(Qt.Horizontal)
+        self.slider_alpha.setRange(0, 100)
+        self.slider_alpha.setSingleStep(1)
+        self.slider_alpha.setValue(int(round(default_alpha * 100)))
+        self.slider_alpha.setToolTip("Segmentation overlay opacity (0.00–1.00)")
+        self.lbl_alpha_value = QLabel(f"{default_alpha:.2f}")
+        self.lbl_alpha_value.setFixedWidth(40)
+        def _on_alpha_changed(v):
+            a = v / 100.0
+            self.lbl_alpha_value.setText(f"{a:.2f}")
+            self.alphaChanged.emit(a)
+        self.slider_alpha.valueChanged.connect(_on_alpha_changed)
+        alpha_row.addWidget(self.slider_alpha)
+        alpha_row.addWidget(self.lbl_alpha_value)
+        form.addRow("Seg Overlay α:", alpha_row)
 
         # ===== labels_3D_vis（True/False）=====
         self.chk_labels3d_vis = QCheckBox("Enable 3D Labels Visualization")
@@ -469,6 +495,10 @@ class SettingsDialog(QDialog):
         self.config.save_opt_flow = bool(self.chk_save_opt_flow.isChecked())
         self.config.save_depth = bool(self.chk_save_depth.isChecked())
         self.config.save_visibility = bool(self.chk_save_visibility.isChecked())
+        try:
+            self.config.seg_overlay_alpha = float(self.slider_alpha.value()) / 100.0
+        except Exception:
+            pass
 
         # 目录类字段：写回前先确保存在
         def _ensure_dir(path_str):

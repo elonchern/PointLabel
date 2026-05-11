@@ -149,6 +149,23 @@ class DatasetIndex:
         conn.execute("CREATE INDEX IF NOT EXISTS ply3d_seq_stem ON ply3d(seq, stem);")
         conn.commit()
 
+    def _ensure_seg2d_raw_table(self, conn: sqlite3.Connection):
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS seg2d_raw (
+                image_rel  TEXT PRIMARY KEY,
+                raw_rel    TEXT NOT NULL,
+                updated_at INTEGER
+            );
+            """
+        )
+        cols = self._columns(conn, "seg2d_raw")
+        for col in ("seq", "cam_idx", "stem"):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE seg2d_raw ADD COLUMN {col} TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS seg2d_raw_seq_stem ON seg2d_raw(seq, stem);")
+        conn.commit()
+
     # ---------- 默认命名 ----------
     def _default_name(self, image_path: str, ext: str) -> str:
         p = Path(image_path)
@@ -495,6 +512,51 @@ class DatasetIndex:
         json_path = self.resolve(image_path)
         with open(json_path, "r", encoding="utf-8") as f:
             return json.load(f)
+
+    # ---------- seg2d_raw (raw class-id .npy used by repair toolbar) ----------
+    def upsert_seg2d_raw(self, image_path: str, raw_npy_path: str) -> None:
+        img_abs = Path(image_path).resolve()
+        raw_abs = Path(raw_npy_path).resolve()
+        db_path = self._db_path_for(img_abs)
+        root = self._find_dataset_root(img_abs)
+        conn = self._connect_create(db_path)
+        with conn:
+            self._ensure_seg2d_raw_table(conn)
+            seq, cam_idx = self._split_seq_cam(img_abs)
+            conn.execute(
+                "REPLACE INTO seg2d_raw(image_rel, raw_rel, updated_at, seq, cam_idx, stem) VALUES (?,?,?,?,?,?)",
+                (
+                    self._rel_to_root(img_abs, root),
+                    self._rel_to_root(raw_abs, root),
+                    int(time.time()),
+                    seq or "",
+                    cam_idx or "",
+                    img_abs.stem,
+                ),
+            )
+
+    def resolve_seg2d_raw(self, image_path: str) -> str:
+        img_abs = Path(image_path).resolve()
+        db_path = self._db_path_for(img_abs)
+        root = self._find_dataset_root(img_abs)
+        try:
+            conn = self._connect_rw(db_path)
+        except sqlite3.OperationalError:
+            raise FileNotFoundError(f"未找到映射数据库：{db_path}")
+        with conn:
+            if not self._table_exists(conn, "seg2d_raw"):
+                raise FileNotFoundError("数据库缺少表 seg2d_raw")
+            cur = conn.execute(
+                "SELECT raw_rel FROM seg2d_raw WHERE image_rel=?",
+                (self._rel_to_root(img_abs, root),),
+            )
+            row = cur.fetchone()
+        if not row:
+            raise FileNotFoundError(f"数据库中没有该图像的 raw 2D 标签映射：{image_path}")
+        out_abs = (root / row[0]).resolve()
+        if not out_abs.exists():
+            raise FileNotFoundError(f"数据库记录的 raw 2D 标签不存在：{out_abs}")
+        return str(out_abs)
 
     # 预留：未来可通过 self.current_file 取更多路径信息
     def get_path_info(self, image_path: str):

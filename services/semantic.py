@@ -96,8 +96,19 @@ class SemanticPipeline:
         try:
             ann_index.upsert_seg(image_path, img_vis)
         except Exception:
-            pass        
-    
+            pass
+
+        # 保存 raw class-id .npy（[H, W] uint8），供 Repair Mask 工具加载/编辑
+        try:
+            raw_name = ann_index.default_seg_name(image_path, ext=".npy")
+            raw_npy = os.path.join(save_dir, raw_name)
+            merged_arr = np.asarray(merged)
+            class_map = merged_arr[0] if merged_arr.ndim == 3 else merged_arr
+            np.save(raw_npy, class_map.astype(np.uint8))
+            ann_index.upsert_seg2d_raw(image_path, raw_npy)
+        except Exception:
+            import traceback; traceback.print_exc()
+
         label_cfg = LabelConfig(self.cfg.label_config)
         image_t = np.transpose(image, (2,0,1))
         point2cam_label(np.transpose(merged, (1,2,0)), image_t, img_vis, label_cfg)
