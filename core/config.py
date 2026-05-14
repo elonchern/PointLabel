@@ -28,7 +28,7 @@ class ParameterConfig:
     # 目录键：出现时按“目录”校验
     DIR_KEYS = {
         "optical_path", "labels_3D", "label_2D", "depth_fold",
-        "scatter_label"
+        "scatter_label", "visible"
     }
 
     # 文件键：出现时按“文件”校验

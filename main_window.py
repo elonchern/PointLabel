@@ -28,9 +28,9 @@ from .visualization.visualize import point2cam_label, labeled_point2ply
 from .services import auto_annotator
 from .utlis.check_dir import ensure_dir_exists
 
-class SemanticWorker(QThread):
-    """后台线程执行 LiDAR Segment，避免阻塞 UI。"""
-    finished = pyqtSignal(dict)   # {"img_vis": str, "ply_path": str|None}
+class _2DWorker(QThread):
+    """后台线程执行 2D 生成式分割，写出 seg2d_raw / 可视化 PNG / gen_dir。"""
+    finished = pyqtSignal(dict)   # {"img_vis": str, "seg2d_raw": str, "gen_dir": str}
     error    = pyqtSignal(str)
 
     def __init__(self, pipeline, image_path, ann_index, save_dir_2d):
@@ -42,10 +42,32 @@ class SemanticWorker(QThread):
 
     def run(self):
         try:
-            result = self.pipeline.run_2d3d(
+            result = self.pipeline.run_2d(
                 self.image_path,
                 ann_index=self.ann_index,
                 save_dir_2d=self.save_dir_2d,
+            )
+            self.finished.emit(result or {})
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class _3DWorker(QThread):
+    """后台线程执行 3D 投影/CRF/NAMF 融合，写出 seg3d / ply。"""
+    finished = pyqtSignal(dict)   # {"ply_path": str|None, "seg3d_path": str}
+    error    = pyqtSignal(str)
+
+    def __init__(self, pipeline, image_path, ann_index):
+        super().__init__()
+        self.pipeline   = pipeline
+        self.image_path = image_path
+        self.ann_index  = ann_index
+
+    def run(self):
+        try:
+            result = self.pipeline.run_3d(
+                self.image_path,
+                ann_index=self.ann_index,
             )
             self.finished.emit(result or {})
         except Exception as e:
@@ -237,6 +259,28 @@ class ScatterLabel(QMainWindow):
         self._toolTip.hide()  
         self.btnSegment.clicked.connect(self.segment_image)
         leftPanel.addWidget(self.btnSegment)
+
+        self.btnSegment2D = QPushButton() # 2D Generative Segment
+        self.btnSegment2D.setIcon(QIcon(os.path.join(icon_dir, '2D.png')))
+        self.btnSegment2D.setIconSize(QSize(50, 50))
+        self.btnSegment2D.setStyleSheet("background: transparent; border: none;")
+        self.btnSegment2D.setToolTip('2D Segment')
+        self.btnSegment2D.setToolTipDuration(1000)
+        self.btnSegment2D.installEventFilter(self)
+        self._toolTip.hide()
+        self.btnSegment2D.clicked.connect(self.segment_2d)
+        leftPanel.addWidget(self.btnSegment2D)
+
+        self.btnSemantic = QPushButton() # 3D LiDAR Segment
+        self.btnSemantic.setIcon(QIcon(os.path.join(icon_dir, '3D.png')))
+        self.btnSemantic.setIconSize(QSize(50, 50))
+        self.btnSemantic.setStyleSheet("background: transparent; border: none;")
+        self.btnSemantic.setToolTip('3D Segment')
+        self.btnSemantic.setToolTipDuration(1000)
+        self.btnSemantic.installEventFilter(self)
+        self._toolTip.hide()
+        self.btnSemantic.clicked.connect(self.semantic_segment)
+        leftPanel.addWidget(self.btnSemantic)
         
         self.btnOptical = QPushButton() # Optical Flow
         self.btnOptical.setIcon(QIcon(os.path.join(icon_dir, 'Optical.png')))  # 设置图标路径
@@ -249,17 +293,7 @@ class ScatterLabel(QMainWindow):
         self.btnOptical.clicked.connect(self.optical_flow)
         leftPanel.addWidget(self.btnOptical)
         
-        
-        self.btnSemantic = QPushButton() # LiDAR Segment
-        self.btnSemantic.setIcon(QIcon(os.path.join(icon_dir, '3D.png')))  # 设置图标路径
-        self.btnSemantic.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
-        self.btnSemantic.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
-        self.btnSemantic.setToolTip('LiDAR Segment')
-        self.btnSemantic.setToolTipDuration(1000)
-        self.btnSemantic.installEventFilter(self)
-        self._toolTip.hide()  
-        self.btnSemantic.clicked.connect(self.semantic_segment)
-        leftPanel.addWidget(self.btnSemantic)
+
         
         # 👇 添加“手型”按钮（拖动图片）
        
@@ -352,23 +386,30 @@ class ScatterLabel(QMainWindow):
         imageFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
         self.addDockWidget(Qt.RightDockWidgetArea, imageFilesDock)
 
-        # Annotation Files Dock
-        self.fileList = QListWidget()
-        annotationFilesDock = QDockWidget("Annotation Files", self)
-        annotationFilesDock.setWidget(self.fileList)
-        annotationFilesDock.setFont(QFont("Arial", 12))
-        annotationFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
-        self.addDockWidget(Qt.RightDockWidgetArea, annotationFilesDock)
+        # Visible Files Dock (替换原 Annotation Files)
+        self.visibleFileList = QListWidget()
+        self.visibleFileList.itemClicked.connect(self._onVisibleFileClicked)
+        # 兼容旧调用：fileList 仍存在但指向同一控件
+        self.fileList = self.visibleFileList
+        visibleFilesDock = QDockWidget("Visible Files", self)
+        visibleFilesDock.setWidget(self.visibleFileList)
+        visibleFilesDock.setFont(QFont("Arial", 12))
+        visibleFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, visibleFilesDock)
 
-        # PointCloud / ImageSeg stacked view
-        self.pointCloudWidget = PointCloudWidget()
-        self.pointCloudWidget.setMinimumWidth(50)
-        self.pointCloudWidget.setVisible(False)
-        self.imageSegWidget = ImageSegWidget()
+        # 双 PointCloud 视图：Fused / Image
+        self.fusedPCWidget = PointCloudWidget()
+        self.fusedPCWidget.setMinimumWidth(50)
+        self.fusedPCWidget.setVisible(True)
+        self.imagePCWidget = PointCloudWidget()
+        self.imagePCWidget.setMinimumWidth(50)
+        self.imagePCWidget.setVisible(True)
+        # 兼容旧代码：默认指向 fused
+        self.pointCloudWidget = self.fusedPCWidget
 
         self._viewStack = QStackedWidget()
-        self._viewStack.addWidget(self.pointCloudWidget)   # index 0
-        self._viewStack.addWidget(self.imageSegWidget)      # index 1
+        self._viewStack.addWidget(self.fusedPCWidget)   # index 0
+        self._viewStack.addWidget(self.imagePCWidget)   # index 1
         self._viewStack.setCurrentIndex(0)
 
         viewContainer = QWidget()
@@ -378,8 +419,8 @@ class ScatterLabel(QMainWindow):
 
         radioRow = QHBoxLayout()
         radioRow.setContentsMargins(4, 2, 4, 0)
-        self._radioPointCloud = QRadioButton("Point Cloud")
-        self._radioImageSeg = QRadioButton("Image Segment")
+        self._radioPointCloud = QRadioButton("Fused PointCloud")
+        self._radioImageSeg   = QRadioButton("Image PointCloud")
         self._radioPointCloud.setChecked(True)
         self._viewBtnGroup = QButtonGroup(self)
         self._viewBtnGroup.addButton(self._radioPointCloud, 0)
@@ -667,47 +708,22 @@ class ScatterLabel(QMainWindow):
             
     def _onViewRadioClicked(self, idx):
         self._viewStack.setCurrentIndex(idx)
-        self.pointCloudWidget.setVisible(idx == 0)
-        if idx == 0:
-            self._schedulePointCloudReplot(0)
-
-    def loadPoint(self,pcd_path):
-        if not os.path.exists(pcd_path):
-            self.pointCloudWidget.setVisible(False)
-            return
-
-        # If a labeled 3D PLY exists for this image, show it instead
+        # idx 0: Fused, idx 1: Image
+        target = self.fusedPCWidget if idx == 0 else self.imagePCWidget
+        self.pointCloudWidget = target
+        target.setVisible(True)
         try:
-            ply_path = self.ann_index.resolve_ply3d(self.current_file)
-            if os.path.exists(ply_path):
-                self.load_ply_file(ply_path)
-                self._loadImageSeg()
-                return
-        except FileNotFoundError:
-            # No semantic PLY for current frame is expected in many cases.
-            # Fall back to raw point cloud silently.
-            pass
+            target.replot()
         except Exception:
-            import traceback; traceback.print_exc()
+            pass
 
-        # Fallback: show raw point cloud
-        point_cloud = np.fromfile(pcd_path, dtype=np.float32).reshape(-1, 4)
-        xyz = point_cloud[:, :3]
-        self.pointCloudWidget.plotPointCloud(xyz)
-        self.pointCloudWidget.setVisible(True)
-
-        # Load image segment result if available
-        self._loadImageSeg()
+    def loadPoint(self, pcd_path):
+        # 历史接口：现在统一走 _refreshPointClouds
+        self._refreshPointClouds()
 
     def _loadImageSeg(self):
-        try:
-            seg_path = self.ann_index.resolve_seg(self.current_file)
-            if os.path.exists(seg_path):
-                self.imageSegWidget.showImage(seg_path)
-                return
-        except (FileNotFoundError, Exception):
-            pass
-        self.imageSegWidget.clear()
+        # ImageSegWidget 已从主面板移除（仅保留类定义以兼容旧入口）。
+        return
 
     def updateImageWithPoints(self, filePath):
         base_pixmap = QPixmap(filePath)
@@ -752,7 +768,8 @@ class ScatterLabel(QMainWindow):
             self.click_data = []
 
         self.loadImage(filePath)
-        self._populateAnnotationFiles()
+        self._refreshPointClouds()
+        self._refreshVisibleFiles()
 
 
 
@@ -900,8 +917,12 @@ class ScatterLabel(QMainWindow):
             QMessageBox.information(self, "Loaded", f"Loaded annotations from {load_path}")
 
     def _populateAnnotationFiles(self):
+        # v2.0.0: Annotation Files dock 已被 Visible Files dock 替换。
+        # 保留方法签名以兼容 saveAnnotations / optical_flow 等旧调用，但不再向 fileList 写入。
+        return
+
+    def _populateAnnotationFiles_legacy(self):
         self.fileList.clear()
-        # 取一个图片路径用于定位数据库
         ref_image = self.current_file
         if not ref_image and self.imageFileList.count() > 0 and self.folderPath:
             ref_image = os.path.join(self.folderPath, self.imageFileList.item(0).text())
@@ -1051,58 +1072,229 @@ class ScatterLabel(QMainWindow):
             "You can now review, add, or remove points manually."
         )
 
-    def semantic_segment(self):
+    def segment_2d(self):
+        """生成式 2D 分割：写出 seg2d_raw / 可视化 PNG / gen_dir。"""
         if not getattr(self, 'current_file', None):
             QMessageBox.warning(self, "No Image", "Please open an image first!")
             return
-
-        # 在主线程预检查 2D 标签目录（可能弹窗）
         save_dir_2d = ensure_dir_exists(self.config.label_2D, "2D 标签目录", parent=self)
         if not save_dir_2d:
             return
+        if not getattr(self.config, "visible", ""):
+            QMessageBox.warning(self, "No Visible Dir",
+                                "Please set Visible directory in Settings → Storage first.")
+            return
 
-        # 禁用按钮防止重复触发
-        self.btnSemantic.setEnabled(False)
-        self.statusBar().showMessage("LiDAR Segment running...")
-
+        self.btnSegment2D.setEnabled(False)
+        self.statusBar().showMessage("2D Segment running...")
         pipeline = SemanticPipeline(self.config)
-        self._sem_worker = SemanticWorker(
-            pipeline, self.current_file, self.ann_index, save_dir_2d
+        self._sem2d_worker = _2DWorker(
+            pipeline, self.current_file, self.ann_index, save_dir_2d,
         )
-        # 记住当前文件，回调时需要
+        self._sem2d_image_path = self.current_file
+        self._sem2d_worker.finished.connect(self._on_2d_done)
+        self._sem2d_worker.error.connect(self._on_2d_error)
+        self._sem2d_worker.start()
+
+    def _on_2d_done(self, result: dict):
+        self.btnSegment2D.setEnabled(True)
+        fname = os.path.basename(self._sem2d_image_path)
+        parts = [f"2D Segment done: {fname}"]
+        if result.get("img_vis"):
+            parts.append(f"vis -> {os.path.basename(result['img_vis'])}")
+        if result.get("gen_dir"):
+            parts.append(f"gen -> {os.path.basename(result['gen_dir'])}")
+        self.statusBar().showMessage("  |  ".join(parts), 15000)
+        if self.current_file:
+            try:
+                self.loadImage(self.current_file)
+            except Exception:
+                pass
+        self._refreshVisibleFiles()
+
+    def _on_2d_error(self, msg: str):
+        self.btnSegment2D.setEnabled(True)
+        self.statusBar().showMessage(f"2D Segment error: {msg}", 15000)
+        QMessageBox.critical(self, "2D Segment Error", msg)
+
+    def semantic_segment(self):
+        """3D LiDAR Segment：基于 2D 阶段产物做 CRF + 投影 + NAMF 融合。"""
+        if not getattr(self, 'current_file', None):
+            QMessageBox.warning(self, "No Image", "Please open an image first!")
+            return
+        try:
+            self.ann_index.resolve_seg2d_raw(self.current_file)
+        except Exception:
+            QMessageBox.warning(self, "Missing 2D Result",
+                                "请先点击 2D Segment 按钮生成 2D 分割结果。")
+            return
+
+        self.btnSemantic.setEnabled(False)
+        self.statusBar().showMessage("3D Segment running...")
+        pipeline = SemanticPipeline(self.config)
+        self._sem_worker = _3DWorker(pipeline, self.current_file, self.ann_index)
         self._sem_image_path = self.current_file
         self._sem_worker.finished.connect(self._on_semantic_done)
         self._sem_worker.error.connect(self._on_semantic_error)
         self._sem_worker.start()
 
     def _on_semantic_done(self, result: dict):
-        """LiDAR Segment 完成后在主线程回调（不打断用户标注）。"""
         self.btnSemantic.setEnabled(True)
-
-        img_vis  = result.get("img_vis", "")
-        ply_path = result.get("ply_path")
+        ply_path   = result.get("ply_path")
+        seg3d_path = result.get("seg3d_path", "")
         fname = os.path.basename(self._sem_image_path)
-
-        # 仅在状态栏提示，不弹窗、不切换图片
-        parts = [f"LiDAR Segment done: {fname}"]
-        if img_vis:
-            parts.append(f"2D -> {os.path.basename(img_vis)}")
+        parts = [f"3D Segment done: {fname}"]
+        if seg3d_path:
+            parts.append(f"seg3d -> {os.path.basename(seg3d_path)}")
         if ply_path:
-            parts.append(f"3D -> {os.path.basename(ply_path)}")
+            parts.append(f"ply -> {os.path.basename(ply_path)}")
         self.statusBar().showMessage("  |  ".join(parts), 15000)
-
-        # 标记已处理的图像（列表变灰）
         for index in range(self.imageFileList.count()):
             item = self.imageFileList.item(index)
             if item.text() == fname:
                 item.setForeground(QColor(169, 169, 169))
                 break
+        self._refreshPointClouds()
 
     def _on_semantic_error(self, msg: str):
-        """LiDAR Segment 出错后在主线程回调（不打断用户标注）。"""
         self.btnSemantic.setEnabled(True)
-        self.statusBar().showMessage(f"LiDAR Segment error: {msg}", 15000)           
+        self.statusBar().showMessage(f"3D Segment error: {msg}", 15000)
+        QMessageBox.critical(self, "3D Segment Error", msg)
+
     # read_calib / select_points_in_frustum → 用 core.geometry 的实现
+
+
+    # ===================== Visible Files / Dual PointCloud helpers =====================
+
+    def _visibleSubdir(self, image_path: str):
+        from pathlib import Path
+        import re as _re
+        visible_root = getattr(self.config, "visible", "")
+        if not visible_root:
+            raise ValueError("未配置 visible 目录。")
+        p = Path(image_path).resolve()
+        parts = list(p.parts)
+        for i, name in enumerate(parts):
+            if _re.fullmatch(r"image_\d+", name):
+                if i == 0:
+                    raise ValueError(f"image_k 之前没有 seq 目录：{image_path}")
+                return Path(visible_root).resolve() / parts[i - 1] / name / p.stem
+        raise ValueError(f"路径中未找到 image_k 目录：{image_path}")
+
+    def _refreshVisibleFiles(self):
+        self.visibleFileList.clear()
+        if not getattr(self, "current_file", None):
+            return
+        try:
+            sub = self._visibleSubdir(self.current_file)
+        except ValueError:
+            return
+        if not sub.exists() or not sub.is_dir():
+            return
+        for entry in sorted(sub.iterdir()):
+            if entry.is_file():
+                item = QListWidgetItem(entry.name)
+                item.setData(Qt.UserRole, str(entry))
+                self.visibleFileList.addItem(item)
+
+    def _onVisibleFileClicked(self, item):
+        path = item.data(Qt.UserRole)
+        if not path:
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext in (".png", ".jpg", ".jpeg", ".bmp"):
+            try:
+                self.loadImage(path, is_current_file=False)
+            except Exception:
+                import traceback; traceback.print_exc()
+
+    def _color_xyz_with_seg3d(self, xyz, seg3d_path: str):
+        labels = np.load(seg3d_path)
+        cmap = getattr(self, "_label_colormap", None)
+        N = xyz.shape[0]
+        colors = np.full((N, 3), 200, dtype=np.uint8)
+        if cmap is not None and len(cmap) > 0:
+            ids = labels.astype(np.int64)
+            ids = np.clip(ids, 0, len(cmap) - 1)
+            colors = cmap[ids].astype(np.uint8)
+            zero_mask = (labels == 0)
+            colors[zero_mask] = (128, 128, 128)
+        return colors
+
+    def _image_to_velodyne_safe(self, image_path: str):
+        try:
+            return self.image_to_velodyne_path(image_path)
+        except Exception:
+            return None
+
+    def _refreshPointClouds(self):
+        # Fused
+        try:
+            self.fusedPCWidget.clearOverlayText()
+        except Exception:
+            pass
+        ply_loaded = False
+        if getattr(self, "current_file", None):
+            try:
+                ply_path = self.ann_index.resolve_ply3d(self.current_file)
+                if ply_path and os.path.exists(ply_path):
+                    ply_data = PlyData.read(ply_path)
+                    fxyz = np.vstack([ply_data['vertex']['x'], ply_data['vertex']['y'], ply_data['vertex']['z']]).T
+                    fcolors = np.vstack([ply_data['vertex']['red'], ply_data['vertex']['green'], ply_data['vertex']['blue']]).T
+                    self.fusedPCWidget.plotPointCloud(fxyz, fcolors)
+                    ply_loaded = True
+            except FileNotFoundError:
+                pass
+            except Exception:
+                import traceback; traceback.print_exc()
+        if not ply_loaded:
+            try:
+                self.fusedPCWidget.closePointCloud()
+            except Exception:
+                pass
+            self.fusedPCWidget.setVisible(True)
+            try:
+                self.fusedPCWidget.showOverlayText("None")
+            except Exception:
+                pass
+
+        # Image
+        try:
+            self.imagePCWidget.clearOverlayText()
+        except Exception:
+            pass
+        loaded_img_pc = False
+        if getattr(self, "current_file", None):
+            pcd_path = self._image_to_velodyne_safe(self.current_file)
+            if pcd_path and os.path.exists(pcd_path):
+                try:
+                    point_cloud = np.fromfile(pcd_path, dtype=np.float32).reshape(-1, 4)
+                    xyz = point_cloud[:, :3]
+                    colors = None
+                    try:
+                        seg3d_path = self.ann_index.resolve_seg3d(self.current_file)
+                        if seg3d_path and os.path.exists(seg3d_path):
+                            colors = self._color_xyz_with_seg3d(xyz, seg3d_path)
+                    except FileNotFoundError:
+                        pass
+                    except Exception:
+                        import traceback; traceback.print_exc()
+                    if colors is None:
+                        colors = np.full((xyz.shape[0], 3), 255, dtype=np.uint8)
+                    self.imagePCWidget.plotPointCloud(xyz, colors)
+                    loaded_img_pc = True
+                except Exception:
+                    import traceback; traceback.print_exc()
+        if not loaded_img_pc:
+            try:
+                self.imagePCWidget.closePointCloud()
+            except Exception:
+                pass
+            self.imagePCWidget.setVisible(True)
+            try:
+                self.imagePCWidget.showOverlayText("None")
+            except Exception:
+                pass
 
     def _buildOverlayPixmap(self, filePath, is_current_file=True):
         """图层叠加：

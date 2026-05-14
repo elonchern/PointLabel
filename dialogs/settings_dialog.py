@@ -68,6 +68,7 @@ class SettingsDialog(QDialog):
         labels_3D          = _clean_path(getattr(self, "lbl_labels3d_dir", None).text() if hasattr(self, "lbl_labels3d_dir") else "")
         label_2D           = _clean_path(getattr(self, "lbl_label2d_dir", None).text() if hasattr(self, "lbl_label2d_dir") else "")
         depth_fold         = _clean_path(getattr(self, "lbl_depth_dir", None).text() if hasattr(self, "lbl_depth_dir") else "")
+        visible            = _clean_path(getattr(self, "lbl_visible_dir", None).text() if hasattr(self, "lbl_visible_dir") else "")
 
         gpu                = self.get_selected_gpus() if hasattr(self, "get_selected_gpus") else []
         iterations         = int(self.iterations_spin.value()) if hasattr(self, "iterations_spin") else 10
@@ -90,6 +91,7 @@ class SettingsDialog(QDialog):
             "labels_3D": labels_3D,
             "label_2D": label_2D,
             "depth_fold": depth_fold,
+            "visible": visible,
 
             # 运行参数
             "gpu": gpu,
@@ -259,6 +261,17 @@ class SettingsDialog(QDialog):
         
         
 
+        # ---- visible 目录 (生成式 mask 中间产物) ----
+        vis_v = QVBoxLayout()
+        self.btn_visible_dir = QPushButton("Select Folder", self)
+        self.btn_visible_dir.setFixedWidth(150)
+        self.btn_visible_dir.setToolTip("Select visible (generative outputs) folder")
+        self.btn_visible_dir.clicked.connect(self.select_visible_dir)
+        self.lbl_visible_dir = QLabel(self)
+        vis_v.addWidget(self.btn_visible_dir)
+        vis_v.addWidget(self.lbl_visible_dir)
+        form.addRow("Visible Dir:", vis_v)
+
         # ---- depth_fold 目录 ----
         depth_v = QVBoxLayout()
         self.btn_depth_dir = QPushButton("Select Folder", self)
@@ -339,6 +352,9 @@ class SettingsDialog(QDialog):
         # Depth 目录
         self._set_label_or_placeholder(self.lbl_depth_dir, getattr(self.config, "depth_fold", ""))
 
+        # Visible 目录
+        self._set_label_or_placeholder(self.lbl_visible_dir, getattr(self.config, "visible", ""))
+
         # SAM ckpt 文件
         self._set_label_or_placeholder(self.lbl_sam_ckpt, getattr(self.config, "sam_checkpoint", ""))
 
@@ -374,6 +390,13 @@ class SettingsDialog(QDialog):
         if path:
             self.config.scatter_label = path
             self.lbl_scatter_dir.setText(path)
+
+    def select_visible_dir(self):
+        start_dir = self._existing_dir_or_empty(getattr(self.config, "visible", ""))
+        path = self._select_dir_allow_create("Select Visible Folder", start_dir)
+        if path:
+            self.config.visible = path
+            self.lbl_visible_dir.setText(path)
 
     def select_depth_dir(self):
         start_dir = self._existing_dir_or_empty(getattr(self.config, "depth_fold", ""))
@@ -512,6 +535,7 @@ class SettingsDialog(QDialog):
         self.config.label_2D      = _ensure_dir(self.lbl_label2d_dir.text())
         self.config.depth_fold    = _ensure_dir(self.lbl_depth_dir.text())
         self.config.scatter_label = _ensure_dir(self.lbl_scatter_dir.text())
+        self.config.visible       = _ensure_dir(self.lbl_visible_dir.text())
 
         # 文件类字段：仅当真实存在时才更新
         sam_ckpt = self.lbl_sam_ckpt.text().strip()
