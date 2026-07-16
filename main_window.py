@@ -1499,12 +1499,59 @@ class ScatterLabel(QMainWindow):
             return
         try:
             path = s.commit()
-            self.statusBar().showMessage(
-                f"Repair committed: {os.path.basename(path)} (.bak saved)", 5000
-            )
+
+            # 同步刷新 label_2D 目录里的可视化 PNG（与 SemanticPipeline.run_2d 保持一致）
+            try:
+                self._refresh_label2d_png_from_raw(path, s.image_path)
+            except Exception as _vis_err:
+                import traceback; traceback.print_exc()
+                self.statusBar().showMessage(
+                    f"Repair committed, but label_2D PNG refresh failed: {_vis_err}", 8000
+                )
+            else:
+                self.statusBar().showMessage(
+                    f"Repair committed: {os.path.basename(path)} (.bak + label_2D PNG updated)", 5000
+                )
+
             self._build_repair_pixmap()
         except Exception as e:
             QMessageBox.critical(self, "Commit Error", str(e))
+
+    def _refresh_label2d_png_from_raw(self, raw_npy_path: str, image_path: str):
+        """读 seg2d_raw .npy，重新生成 label_2D/<stem>.png 并 upsert_seg 到索引。
+
+        与 SemanticPipeline.run_2d() 里 point2cam_label 的分支等价，
+        保证 Repair 修改后 label_2D 目录的静态 PNG 与最新 raw 对齐。
+        """
+        import cv2, os
+        import numpy as np
+        from .core.config import LabelConfig
+
+        save_dir = getattr(self.config, "label_2D", None)
+        if not save_dir:
+            raise RuntimeError("label_2D 目录未配置")
+        os.makedirs(save_dir, exist_ok=True)
+
+        image = cv2.imread(image_path)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图像：{image_path}")
+
+        class_map = np.load(raw_npy_path).astype(np.uint8)
+        if class_map.ndim == 3:
+            class_map = class_map[0] if class_map.shape[0] == 1 else class_map[..., 0]
+
+        seg_name = self.ann_index.default_seg_name(image_path, ext=".png")
+        img_vis = os.path.join(save_dir, seg_name)
+
+        label_cfg = LabelConfig(self.config.label_config)
+        image_t = np.transpose(image, (2, 0, 1))
+        merged_hwc = class_map[..., None]  # [H, W, 1]
+        point2cam_label(merged_hwc, image_t, img_vis, label_cfg)
+
+        try:
+            self.ann_index.upsert_seg(image_path, img_vis)
+        except Exception:
+            import traceback; traceback.print_exc()
 
     def _repairRollback(self):
         s = getattr(self, "_repair_session", None)

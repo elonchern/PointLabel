@@ -1,5 +1,6 @@
 # scatterlabel/services/semantic.py
 import os
+import warnings
 import re
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from ..CRF.crf_refiner import CRFRefiner
 from ..CRF.projector import PointCloudProjector
 from ..services.label_fuser import NAMFLabelFuser
 from ..visualization.visualize import labeled_point2ply, point2cam_label
-from .gen_semantic import run_generative_2d
+from .gen_semantic import run_generative_2d, visible_subdir
 
 
 def _resolve_pcd_path(image_path: str) -> str:
@@ -35,6 +36,56 @@ def _resolve_pcd_path(image_path: str) -> str:
     return pcd
 
 
+
+def _export_depth_visualization(depth_map, image_path: str, visible_root: str) -> None:
+    """Render the DWVF depth map as a rainbow PNG + alpha overlay to <Visible>/<seq>/<cam>/<stem>/.
+
+    Debug-only artifact: never registered in DatasetIndex, failures are swallowed with a warning.
+    """
+    try:
+        depth = np.asarray(depth_map)
+        if depth.ndim != 2 or depth.size == 0:
+            warnings.warn(f"depth-vis: unexpected depth shape {depth.shape}, skip")
+            return
+
+        out_dir = visible_subdir(visible_root, image_path)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        valid = depth > 0
+        norm = np.zeros_like(depth, dtype=np.uint8)
+        if valid.any():
+            d_min = float(depth[valid].min())
+            d_max = float(depth[valid].max())
+            span = d_max - d_min
+            if span > 1e-6:
+                norm[valid] = np.clip(
+                    (depth[valid] - d_min) / span * 255.0, 0, 255
+                ).astype(np.uint8)
+            else:
+                norm[valid] = 128
+        rainbow = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
+        rainbow[~valid] = 0
+
+        cv2.imwrite(str(out_dir / "depth_rainbow.png"), rainbow)
+
+        base = cv2.imread(image_path)
+        if base is not None:
+            if base.shape[:2] != rainbow.shape[:2]:
+                rainbow_r = cv2.resize(rainbow, (base.shape[1], base.shape[0]),
+                                       interpolation=cv2.INTER_NEAREST)
+                valid_r = cv2.resize(valid.astype(np.uint8), (base.shape[1], base.shape[0]),
+                                     interpolation=cv2.INTER_NEAREST).astype(bool)
+            else:
+                rainbow_r, valid_r = rainbow, valid
+            overlay = base.copy()
+            alpha = 0.6
+            blended = cv2.addWeighted(rainbow_r, alpha, base, 1.0 - alpha, 0.0)
+            overlay[valid_r] = blended[valid_r]
+            cv2.imwrite(str(out_dir / "depth_overlay.png"), overlay)
+    except Exception as _e:
+        warnings.warn(f"depth-vis export failed: {_e}")
+
+
 class SemanticPipeline:
     def __init__(self, config):
         self.cfg = config
@@ -50,8 +101,30 @@ class SemanticPipeline:
         if image is None:
             raise FileNotFoundError(f"无法读取图像：{image_path}")
 
-        # 1) 调用生成式 pipeline，写到 visible/<seq>/<cam>/<stem>/
-        merged, gen_dir = run_generative_2d(image_path, self.cfg)  # merged: [1,H,W] uint8
+        # 1) 若启用 DWVF，先投影 LiDAR 获取 completed 深度图
+        depth_map = None
+        if getattr(self.cfg, "use_dwvf", True):
+            try:
+                pcd_path = _resolve_pcd_path(image_path)
+                projector = PointCloudProjector(self.cfg.calib)
+                _, _, depth_map = projector.project(
+                    img_path=image_path,
+                    bin_path=pcd_path,
+                    output_prefix="./_proj_tmp",
+                    alpha=0.01,
+                )
+            except Exception as _dwvf_err:
+                warnings.warn(f"DWVF: 深度投影失败，回退 priority merge。原因：{_dwvf_err}")
+                depth_map = None
+
+        # 1.5) 可选：把 DWVF 用的深度图导出为彩虹图（调试用，不入库）
+        if depth_map is not None and bool(getattr(self.cfg, "export_depth_vis", True)):
+            visible_root = getattr(self.cfg, "visible", "")
+            if visible_root:
+                _export_depth_visualization(depth_map, image_path, visible_root)
+
+        # 2) 调用生成式 pipeline，写到 visible/<seq>/<cam>/<stem>/
+        merged, gen_dir = run_generative_2d(image_path, self.cfg, depth_map=depth_map)  # merged: [1,H,W] uint8
 
         save_dir = save_dir_2d or self.cfg.label_2D
         if not save_dir:

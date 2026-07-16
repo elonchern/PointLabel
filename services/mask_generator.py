@@ -256,6 +256,14 @@ class MaskBackend(ABC):
         """返回与 image 同尺寸的 RGB 彩色 mask（未 snap）。"""
 
 
+
+def _make_openai_client(api_key: str):
+    """创建 OpenAI 客户端，强制跳过环境代理变量（避免 Unknown scheme 报错）。"""
+    import httpx
+    from openai import OpenAI
+    return OpenAI(api_key=api_key, http_client=httpx.Client(trust_env=False))
+
+
 # ---------- OpenAI 图编辑后端 ----------
 
 def _pick_canvas(w: int, h: int) -> tuple[int, int]:
@@ -312,7 +320,7 @@ class OpenAIImageEditBackend(MaskBackend):
     ):
         key = _resolve_api_key(api_key, "OPENAI_API_KEY", "OpenAIImageEditBackend")
         from openai import OpenAI  # 延迟 import
-        self._client = OpenAI(api_key=key)
+        self._client = _make_openai_client(key)
         self.model = model
         self.quality = quality
         self.input_fidelity = input_fidelity
@@ -509,7 +517,7 @@ class OpenAIVisionPresence(PresenceFilter):
     ):
         key = _resolve_api_key(api_key, "OPENAI_API_KEY", "OpenAIVisionPresence")
         from openai import OpenAI
-        self._client = OpenAI(api_key=key)
+        self._client = _make_openai_client(key)
         self.model = model
         self.max_image_side = max_image_side
 
@@ -805,6 +813,35 @@ class MaskGenerator:
                 f"(per-copy px={per_copy_px}) -> kept intersection ({inter_px} px)"
             )
             list_masks.append(agree.astype(np.uint8) * cid)
+
+        # ---- per-class 可视化：黑底 + 语义色，每类一张 PNG ----
+        class_color_paths: list[Path] = []
+        names = list(getattr(self.palette, "names", []))
+        colors = getattr(self.palette, "colors", None)
+        for m in list_masks:
+            if m is None or m.size == 0:
+                continue
+            vals = np.unique(m)
+            vals = vals[vals != 0]
+            if vals.size != 1:
+                continue
+            cid = int(vals[0])
+            if colors is not None and 0 <= cid < len(colors):
+                rgb = tuple(int(c) for c in colors[cid])
+            else:
+                rgb = (128, 128, 128)
+            name = names[cid] if 0 <= cid < len(names) else f"cid{cid}"
+            safe_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name)
+
+            H, W = m.shape[-2], m.shape[-1]
+            canvas = np.zeros((H, W, 3), dtype=np.uint8)
+            region = (m[0] > 0)
+            canvas[region] = rgb
+            cls_path = out / f"{stem}_class_{cid:03d}_{safe_name}_color.png"
+            Image.fromarray(canvas, mode="RGB").save(cls_path)
+            class_color_paths.append(cls_path)
+        paths["class_color"] = class_color_paths
+
         return paths, list_masks
 
     # --- 单组流水线（线程安全：不读写共享可变状态） ---

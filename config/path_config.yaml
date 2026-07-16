@@ -50,6 +50,7 @@ auto_anno_box_thresh: 0.35
 auto_anno_text_thresh: 0.25
 auto_anno_max_points: 3
 seg_overlay_alpha: 0.5
+use_dwvf: true
 visible: SemanticKITTI_mini/Visible
 generative:
   backend:
@@ -66,3 +67,4 @@ generative:
   max_workers: 4
   save_raw: false
   use_proxy: true
+export_depth_vis: true

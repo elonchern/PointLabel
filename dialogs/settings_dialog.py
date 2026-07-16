@@ -20,6 +20,7 @@ class SettingsDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.addItem("General")
         self.list_widget.addItem("Storage")
+        self.list_widget.addItem("Experiment")
         self.list_widget.setCurrentRow(0)
         self.list_widget.currentRowChanged.connect(self.change_page)
         self.list_widget.setFixedWidth(150)
@@ -28,8 +29,10 @@ class SettingsDialog(QDialog):
         self.stack_widget = QStackedWidget()
         self.general_settings_widget = self.create_general_settings()
         self.storage_management_widget = self.create_storage_management()
+        self.experiment_settings_widget = self.create_experiment_settings()
         self.stack_widget.addWidget(self.general_settings_widget)
         self.stack_widget.addWidget(self.storage_management_widget)
+        self.stack_widget.addWidget(self.experiment_settings_widget)
 
         content_layout.addWidget(self.list_widget)
         content_layout.addWidget(self.stack_widget)
@@ -102,6 +105,8 @@ class SettingsDialog(QDialog):
             "save_depth": save_depth,
             "save_visibility": save_visibility,
             "seg_overlay_alpha": float(self.slider_alpha.value()) / 100.0 if hasattr(self, "slider_alpha") else 0.5,
+            "use_dwvf": bool(self.chk_use_dwvf.isChecked()) if hasattr(self, "chk_use_dwvf") else True,
+            "export_depth_vis": bool(self.chk_export_depth_vis.isChecked()) if hasattr(self, "chk_export_depth_vis") else True,
         }
     def create_general_settings(self):
         w = QWidget()
@@ -551,3 +556,33 @@ class SettingsDialog(QDialog):
             self.config.calib = calib_file
 
         super().accept()
+    def create_experiment_settings(self):
+        """Experiment 页：实验性功能开关。"""
+        w = QWidget()
+        vbox = QVBoxLayout()
+        form = QFormLayout()
+
+        self.chk_use_dwvf = QCheckBox("Use DWVF (Depth-Weighted Visibility Fusion)")
+        default_dwvf = bool(getattr(self.config, "use_dwvf", True))
+        self.chk_use_dwvf.setChecked(default_dwvf)
+        self.chk_use_dwvf.setToolTip(
+            "勾选：使用深度加权可见性融合（DWVF，默认）\n"
+            "取消：使用全图优先级覆盖（大 cid 覆盖小 cid，对比基线）"
+        )
+        form.addRow("Mask Fusion:", self.chk_use_dwvf)
+
+        self.chk_export_depth_vis = QCheckBox("Export depth rainbow PNG + overlay to Visible/")
+        default_export = bool(getattr(self.config, "export_depth_vis", True))
+        self.chk_export_depth_vis.setChecked(default_export)
+        self.chk_export_depth_vis.setToolTip(
+            "勾选（默认）：2D Segment 时把 DWVF 用的深度图渲染成彩虹图\n"
+            "    → <Visible>/<seq>/<cam>/<stem>/depth_rainbow.png\n"
+            "    → <Visible>/<seq>/<cam>/<stem>/depth_overlay.png（叠加到原图）\n"
+            "取消：不写调试深度图"
+        )
+        form.addRow("Depth Debug:", self.chk_export_depth_vis)
+
+        vbox.addLayout(form)
+        vbox.addStretch()
+        w.setLayout(vbox)
+        return w

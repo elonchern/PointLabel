@@ -12,8 +12,15 @@ checkpoint/*
 *.deb
 
 mask_try/
+PointLabel/
 
 # Python 缓存
 __pycache__/
 *.pyc
 *.pyo
+
+gm_flow/*
+
+# runtime artifacts
+gm_flow/
+config/*.bak

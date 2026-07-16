@@ -52,13 +52,42 @@ def _merge_priority_cid(list_masks, H: int, W: int) -> np.ndarray:
     return merged
 
 
+def _merge_dwvf(list_masks, H, W, depth_map):
+    import numpy as _np
+    eps = 1e-6
+    N = len(list_masks)
+    if N == 0:
+        return _np.zeros((1, H, W), dtype=_np.uint8)
+    weighted = _np.zeros((N, H, W), dtype=_np.float32)
+    for i, m in enumerate(list_masks):
+        if m is None or m.size == 0:
+            continue
+        if m.ndim == 2:
+            m = m[None, ...]
+        binary = (m[0] > 0).astype(_np.float32)
+        weighted[i] = binary * (1.0 / (depth_map + eps))
+    winner = _np.argmax(weighted, axis=0)
+    merged = _np.zeros((H, W), dtype=_np.uint8)
+    for i, m in enumerate(list_masks):
+        if m is None or m.size == 0:
+            continue
+        if m.ndim == 2:
+            m = m[None, ...]
+        vals = _np.unique(m[0])
+        vals = vals[vals > 0]
+        if len(vals) != 1:
+            continue
+        cid = int(vals[0])
+        merged[(winner == i) & (m[0] > 0)] = cid
+    return merged[None, ...].astype(_np.uint8)
+
 def _build_palette(label_yaml_path: str, use_proxy: bool = True) -> Palette:
     full = Palette.from_yaml(Path(label_yaml_path), use_proxy=use_proxy)
     keep = [n for n in full.names if n != "unlabeled"]
     return full.subset(keep, use_proxy=use_proxy)
 
 
-def run_generative_2d(image_path: str, config) -> Tuple[np.ndarray, str]:
+def run_generative_2d(image_path: str, config, depth_map=None) -> Tuple[np.ndarray, str]:
     """运行生成式 2D 分割。返回 (merged[1,H,W] uint8, gen_dir str)。"""
     visible_root = getattr(config, "visible", "")
     if not visible_root:
@@ -103,5 +132,10 @@ def run_generative_2d(image_path: str, config) -> Tuple[np.ndarray, str]:
 
     with Image.open(image_path) as im:
         W, H = im.size
-    merged = _merge_priority_cid(list_masks, H, W)
+
+    use_dwvf = getattr(config, "use_dwvf", True) and depth_map is not None
+    if use_dwvf:
+        merged = _merge_dwvf(list_masks, H, W, depth_map)
+    else:
+        merged = _merge_priority_cid(list_masks, H, W)
     return merged, str(out_dir)

@@ -22,7 +22,7 @@ class ParameterConfig:
         "labels_3D_vis", "save_opt_flow", "save_depth", "save_visibility",
         "distributed", "strict_resume", "no_resume_optimizer",
         "dir_paired_data", "save_flo_flow", "pred_bidir_flow",
-        "fwd_bwd_consistency_check",
+        "fwd_bwd_consistency_check", "use_dwvf",
     }
 
     # 目录键：出现时按“目录”校验
