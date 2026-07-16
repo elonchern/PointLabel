@@ -273,6 +273,8 @@ generative:
 ```
 
 > **API key**: set `OPENAI_API_KEY` in your shell environment before launching the app.
+>
+> **Model IDs**: the values above (`gpt-image-1.5`, `gpt-5.4`) reflect the defaults in this repo's `path_config.yaml`. Substitute the OpenAI models actually available to you (for example the publicly released `gpt-image-1` and `gpt-4o`).
 
 Edit `config/scatter_label.yaml` to define your semantic label set (compatible with SemanticKITTI):
 
