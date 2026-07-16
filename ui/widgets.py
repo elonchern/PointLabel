@@ -32,6 +32,14 @@ class PointCloudWidget(QWidget):
         self.glView = gl.GLViewWidget()
         self.glView.setBackgroundColor(0, 0, 0)
         self._layout.addWidget(self.glView)
+        self._overlayLabel = QLabel("", self.glView)
+        self._overlayLabel.setAlignment(Qt.AlignCenter)
+        self._overlayLabel.setStyleSheet(
+            "color: #ddd; background: transparent;"
+            " font: bold 24px 'Arial';"
+        )
+        self._overlayLabel.hide()
+        self.glView.installEventFilter(self)
 
     def rebuildGlView(self):
         old_view = self.glView
@@ -59,6 +67,7 @@ class PointCloudWidget(QWidget):
     def plotPointCloud(self, xyz, colors=None):
         self._last_xyz = xyz
         self._last_colors = colors
+        self.clearOverlayText()
         if self._scatter is not None:
             self.glView.removeItem(self._scatter)
             self._scatter = None
@@ -105,6 +114,32 @@ class PointCloudWidget(QWidget):
         self._last_colors = None
         self._replot_pending = False
         self.setVisible(False)
+
+    def showOverlayText(self, text: str):
+        ov = getattr(self, "_overlayLabel", None)
+        if ov is None:
+            return
+        ov.setText(text)
+        ov.resize(self.glView.size())
+        ov.move(0, 0)
+        ov.raise_()
+        ov.show()
+
+    def clearOverlayText(self):
+        ov = getattr(self, "_overlayLabel", None)
+        if ov is not None:
+            ov.hide()
+            ov.setText("")
+
+    def eventFilter(self, obj, ev):
+        from PyQt5.QtCore import QEvent
+        if obj is self.glView and ev.type() == QEvent.Resize:
+            ov = getattr(self, "_overlayLabel", None)
+            if ov is not None and ov.isVisible():
+                ov.resize(self.glView.size())
+                ov.move(0, 0)
+        return super().eventFilter(obj, ev)
+
 
 
 class ImageSegWidget(QWidget):

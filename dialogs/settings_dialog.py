@@ -20,6 +20,7 @@ class SettingsDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.addItem("General")
         self.list_widget.addItem("Storage")
+        self.list_widget.addItem("Experiment")
         self.list_widget.setCurrentRow(0)
         self.list_widget.currentRowChanged.connect(self.change_page)
         self.list_widget.setFixedWidth(150)
@@ -28,8 +29,10 @@ class SettingsDialog(QDialog):
         self.stack_widget = QStackedWidget()
         self.general_settings_widget = self.create_general_settings()
         self.storage_management_widget = self.create_storage_management()
+        self.experiment_settings_widget = self.create_experiment_settings()
         self.stack_widget.addWidget(self.general_settings_widget)
         self.stack_widget.addWidget(self.storage_management_widget)
+        self.stack_widget.addWidget(self.experiment_settings_widget)
 
         content_layout.addWidget(self.list_widget)
         content_layout.addWidget(self.stack_widget)
@@ -68,6 +71,7 @@ class SettingsDialog(QDialog):
         labels_3D          = _clean_path(getattr(self, "lbl_labels3d_dir", None).text() if hasattr(self, "lbl_labels3d_dir") else "")
         label_2D           = _clean_path(getattr(self, "lbl_label2d_dir", None).text() if hasattr(self, "lbl_label2d_dir") else "")
         depth_fold         = _clean_path(getattr(self, "lbl_depth_dir", None).text() if hasattr(self, "lbl_depth_dir") else "")
+        visible            = _clean_path(getattr(self, "lbl_visible_dir", None).text() if hasattr(self, "lbl_visible_dir") else "")
 
         gpu                = self.get_selected_gpus() if hasattr(self, "get_selected_gpus") else []
         iterations         = int(self.iterations_spin.value()) if hasattr(self, "iterations_spin") else 10
@@ -90,6 +94,7 @@ class SettingsDialog(QDialog):
             "labels_3D": labels_3D,
             "label_2D": label_2D,
             "depth_fold": depth_fold,
+            "visible": visible,
 
             # 运行参数
             "gpu": gpu,
@@ -100,6 +105,8 @@ class SettingsDialog(QDialog):
             "save_depth": save_depth,
             "save_visibility": save_visibility,
             "seg_overlay_alpha": float(self.slider_alpha.value()) / 100.0 if hasattr(self, "slider_alpha") else 0.5,
+            "use_dwvf": bool(self.chk_use_dwvf.isChecked()) if hasattr(self, "chk_use_dwvf") else True,
+            "export_depth_vis": bool(self.chk_export_depth_vis.isChecked()) if hasattr(self, "chk_export_depth_vis") else True,
         }
     def create_general_settings(self):
         w = QWidget()
@@ -259,6 +266,17 @@ class SettingsDialog(QDialog):
         
         
 
+        # ---- visible 目录 (生成式 mask 中间产物) ----
+        vis_v = QVBoxLayout()
+        self.btn_visible_dir = QPushButton("Select Folder", self)
+        self.btn_visible_dir.setFixedWidth(150)
+        self.btn_visible_dir.setToolTip("Select visible (generative outputs) folder")
+        self.btn_visible_dir.clicked.connect(self.select_visible_dir)
+        self.lbl_visible_dir = QLabel(self)
+        vis_v.addWidget(self.btn_visible_dir)
+        vis_v.addWidget(self.lbl_visible_dir)
+        form.addRow("Visible Dir:", vis_v)
+
         # ---- depth_fold 目录 ----
         depth_v = QVBoxLayout()
         self.btn_depth_dir = QPushButton("Select Folder", self)
@@ -339,6 +357,9 @@ class SettingsDialog(QDialog):
         # Depth 目录
         self._set_label_or_placeholder(self.lbl_depth_dir, getattr(self.config, "depth_fold", ""))
 
+        # Visible 目录
+        self._set_label_or_placeholder(self.lbl_visible_dir, getattr(self.config, "visible", ""))
+
         # SAM ckpt 文件
         self._set_label_or_placeholder(self.lbl_sam_ckpt, getattr(self.config, "sam_checkpoint", ""))
 
@@ -374,6 +395,13 @@ class SettingsDialog(QDialog):
         if path:
             self.config.scatter_label = path
             self.lbl_scatter_dir.setText(path)
+
+    def select_visible_dir(self):
+        start_dir = self._existing_dir_or_empty(getattr(self.config, "visible", ""))
+        path = self._select_dir_allow_create("Select Visible Folder", start_dir)
+        if path:
+            self.config.visible = path
+            self.lbl_visible_dir.setText(path)
 
     def select_depth_dir(self):
         start_dir = self._existing_dir_or_empty(getattr(self.config, "depth_fold", ""))
@@ -512,6 +540,7 @@ class SettingsDialog(QDialog):
         self.config.label_2D      = _ensure_dir(self.lbl_label2d_dir.text())
         self.config.depth_fold    = _ensure_dir(self.lbl_depth_dir.text())
         self.config.scatter_label = _ensure_dir(self.lbl_scatter_dir.text())
+        self.config.visible       = _ensure_dir(self.lbl_visible_dir.text())
 
         # 文件类字段：仅当真实存在时才更新
         sam_ckpt = self.lbl_sam_ckpt.text().strip()
@@ -527,3 +556,33 @@ class SettingsDialog(QDialog):
             self.config.calib = calib_file
 
         super().accept()
+    def create_experiment_settings(self):
+        """Experiment 页：实验性功能开关。"""
+        w = QWidget()
+        vbox = QVBoxLayout()
+        form = QFormLayout()
+
+        self.chk_use_dwvf = QCheckBox("Use DWVF (Depth-Weighted Visibility Fusion)")
+        default_dwvf = bool(getattr(self.config, "use_dwvf", True))
+        self.chk_use_dwvf.setChecked(default_dwvf)
+        self.chk_use_dwvf.setToolTip(
+            "勾选：使用深度加权可见性融合（DWVF，默认）\n"
+            "取消：使用全图优先级覆盖（大 cid 覆盖小 cid，对比基线）"
+        )
+        form.addRow("Mask Fusion:", self.chk_use_dwvf)
+
+        self.chk_export_depth_vis = QCheckBox("Export depth rainbow PNG + overlay to Visible/")
+        default_export = bool(getattr(self.config, "export_depth_vis", True))
+        self.chk_export_depth_vis.setChecked(default_export)
+        self.chk_export_depth_vis.setToolTip(
+            "勾选（默认）：2D Segment 时把 DWVF 用的深度图渲染成彩虹图\n"
+            "    → <Visible>/<seq>/<cam>/<stem>/depth_rainbow.png\n"
+            "    → <Visible>/<seq>/<cam>/<stem>/depth_overlay.png（叠加到原图）\n"
+            "取消：不写调试深度图"
+        )
+        form.addRow("Depth Debug:", self.chk_export_depth_vis)
+
+        vbox.addLayout(form)
+        vbox.addStretch()
+        w.setLayout(vbox)
+        return w

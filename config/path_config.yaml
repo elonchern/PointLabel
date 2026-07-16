@@ -49,3 +49,22 @@ gdino_checkpoint: checkpoint/groundingdino_swint_ogc.pth
 auto_anno_box_thresh: 0.35
 auto_anno_text_thresh: 0.25
 auto_anno_max_points: 3
+seg_overlay_alpha: 0.5
+use_dwvf: true
+visible: SemanticKITTI_mini/Visible
+generative:
+  backend:
+    name: openai
+    model: gpt-image-1.5
+    quality: high
+    input_fidelity: high
+  presence:
+    name: openai_vision
+    model: gpt-5.4
+    max_image_side: 1024
+  group_size: 3
+  max_overlap: 1
+  max_workers: 4
+  save_raw: false
+  use_proxy: true
+export_depth_vis: true

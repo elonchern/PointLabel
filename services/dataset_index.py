@@ -166,6 +166,23 @@ class DatasetIndex:
         conn.execute("CREATE INDEX IF NOT EXISTS seg2d_raw_seq_stem ON seg2d_raw(seq, stem);")
         conn.commit()
 
+    def _ensure_gen_dir_table(self, conn: sqlite3.Connection):
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gen_dir (
+                image_rel  TEXT PRIMARY KEY,
+                dir_rel    TEXT NOT NULL,
+                updated_at INTEGER
+            );
+            """
+        )
+        cols = self._columns(conn, "gen_dir")
+        for col in ("seq", "cam_idx", "stem"):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE gen_dir ADD COLUMN {col} TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS gen_dir_seq_stem ON gen_dir(seq, stem);")
+        conn.commit()
+
     # ---------- 默认命名 ----------
     def _default_name(self, image_path: str, ext: str) -> str:
         p = Path(image_path)
@@ -556,6 +573,51 @@ class DatasetIndex:
         out_abs = (root / row[0]).resolve()
         if not out_abs.exists():
             raise FileNotFoundError(f"数据库记录的 raw 2D 标签不存在：{out_abs}")
+        return str(out_abs)
+
+    # ---------- gen_dir (generative pipeline output dir) ----------
+    def upsert_gen_dir(self, image_path: str, gen_dir: str) -> None:
+        img_abs = Path(image_path).resolve()
+        dir_abs = Path(gen_dir).resolve()
+        db_path = self._db_path_for(img_abs)
+        root = self._find_dataset_root(img_abs)
+        conn = self._connect_create(db_path)
+        with conn:
+            self._ensure_gen_dir_table(conn)
+            seq, cam_idx = self._split_seq_cam(img_abs)
+            conn.execute(
+                "REPLACE INTO gen_dir(image_rel, dir_rel, updated_at, seq, cam_idx, stem) VALUES (?,?,?,?,?,?)",
+                (
+                    self._rel_to_root(img_abs, root),
+                    self._rel_to_root(dir_abs, root),
+                    int(time.time()),
+                    seq or "",
+                    cam_idx or "",
+                    img_abs.stem,
+                ),
+            )
+
+    def resolve_gen_dir(self, image_path: str) -> str:
+        img_abs = Path(image_path).resolve()
+        db_path = self._db_path_for(img_abs)
+        root = self._find_dataset_root(img_abs)
+        try:
+            conn = self._connect_rw(db_path)
+        except sqlite3.OperationalError:
+            raise FileNotFoundError(f"未找到映射数据库：{db_path}")
+        with conn:
+            if not self._table_exists(conn, "gen_dir"):
+                raise FileNotFoundError("数据库缺少表 gen_dir")
+            cur = conn.execute(
+                "SELECT dir_rel FROM gen_dir WHERE image_rel=?",
+                (self._rel_to_root(img_abs, root),),
+            )
+            row = cur.fetchone()
+        if not row:
+            raise FileNotFoundError(f"数据库中没有该图像的 gen_dir 映射：{image_path}")
+        out_abs = (root / row[0]).resolve()
+        if not out_abs.exists():
+            raise FileNotFoundError(f"数据库记录的 gen_dir 不存在：{out_abs}")
         return str(out_abs)
 
     # 预留：未来可通过 self.current_file 取更多路径信息
