@@ -1,8 +1,23 @@
 # PointLabel
 
-**PointLabel** is a semi-automatic 3D point cloud semantic annotation tool built with PyQt5. It combines click-based image segmentation (SAM), optical flow propagation (GMFlow), open-vocabulary detection (Grounding DINO), and 2D-to-3D label lifting to streamline LiDAR semantic annotation for autonomous driving datasets.
+**PointLabel** is a semi-automatic 3D point cloud semantic annotation tool built with PyQt5. Starting from **v2.0.0** it uses a **generative image-editing model** (OpenAI `gpt-image-1.5`) as the primary 2D segmenter, with SAM demoted to *local repair only*. The 2D → 3D lifting stage combines depth-weighted mask fusion (DWVF), CRF refinement, and NAMF multi-camera consensus to produce SemanticKITTI-style point-cloud labels with drastically less manual clicking.
 
 ---
+
+## What's New in v2.0.0
+
+- **Generative 2D Segmentation replaces click-SAM as the main tool.** A single click on `2D Segment` sends the frame + a strict prompt to `gpt-image-1.5` and returns a full-frame color-coded semantic mask. Manual labeling collapses to *fixing what the model got wrong* via the v1.1 repair toolbar (SAM is now a **local corrector**, not a primary annotator).
+  - The prompt is built from your `scatter_label.yaml` palette and enforces:
+    - Keep the original composition, perspective, and shapes; render flat solid-color blocks (no photographic texture, no shadows/lighting).
+    - Use **only** the listed `name → RGB` pairs; unlisted or uncertain pixels → `unlabeled (0,0,0)`.
+    - **Anti-hallucination clause**: the listed class list is an *allowed vocabulary*, not a checklist — if a class isn't visible in the input, it must not appear in the output.
+    - A **presence-filter** pass (`gpt-5.4` vision) first prunes the label vocabulary to classes actually visible, then partitions them into small groups (default `group_size=3`) so each generation call only has to place a handful of classes at a time.
+- **Split 2D / 3D Segment buttons.** The old one-shot `LiDAR Segment` is now two explicit steps: `2D Segment` (generative + repair) → `LiDAR Segment` (projection + CRF + NAMF fusion → 3D `.npy` + `.ply`). Raw class-id maps persist as `seg2d_raw.npy` between the two.
+- **DWVF — Depth-Weighted Visibility Fusion.** When the generative backend returns multiple candidate mask groups, per-pixel winner is chosen by argmax of `binary_mask * (1 / depth)`, so *closer* objects correctly occlude *farther* ones. Falls back to priority-cid merge if depth projection fails.
+- **Dual PointCloud view & Visible Files dock.** `main_window` layout was rewritten: two GL point-cloud widgets side-by-side (before/after fusion) plus a Visible-Files dock that browses `<Visible>/<seq>/<cam>/<stem>/` and shows every debug artifact.
+- **Depth-visualization export.** New `Export depth rainbow PNG + overlay` toggle (Settings → Experiment) writes the DWVF depth map used for sorting as `depth_rainbow.png` (`COLORMAP_TURBO`) + `depth_overlay.png` (alpha-blended over the RGB frame) into the Visible folder. Debug-only, never registered in the index.
+- **Settings → Experiment page** consolidates the new switches: `Use DWVF`, `Export depth vis`, plus the live overlay α slider from v1.1.
+- **DatasetIndex extensions.** New tables/methods for `seg2d_raw` (raw class-id `.npy`) and `gen_dir` (generative output folder) — see [AGENTS.md](AGENTS.md) for the full API.
 
 ## What's New in v1.1.0
 
@@ -21,16 +36,18 @@
 
 ## Features
 
-- **Click-based Instance Labeling** — Click on objects in camera images to assign semantic labels interactively.
-- **SAM-powered Segmentation** — Segment Anything Model (ViT-B) generates high-quality 2D instance masks from user clicks.
-- **Grounding DINO Auto-Annotation** — Open-vocabulary object detection automatically generates scatter-point annotations from class names, reducing manual clicks.
-- **2D → 3D Label Lifting** — Projects 2D segmentation masks onto LiDAR point clouds using calibration matrices.
-- **NAMF Label Fusion** — Neighborhood-Assisted Majority Fusion resolves multi-camera label conflicts with spatial KD-Tree voting.
-- **CRF Refinement** — Dense CRF post-processing improves label boundary quality using depth and visibility cues.
-- **Optical Flow Propagation** — GMFlow propagates scatter-point annotations across consecutive frames automatically.
-- **Multi-Camera Support** — Handles `image_0` ~ `image_5` with per-camera calibration (`Pk`, `Trk`).
-- **SemanticKITTI Compatible** — Designed around the SemanticKITTI dataset structure (velodyne `.bin`, `calib.txt`, label `.npy`).
-- **PLY Visualization Export** — Exports labeled point clouds as colored `.ply` files for 3D review.
+- **Generative 2D Segmentation** *(v2.0.0, primary)* — One click sends the frame + a strict palette prompt to a generative image-edit model (`gpt-image-1.5`), which returns a full-frame flat-color semantic mask. Vocabulary is pre-pruned by a vision presence-filter and split into small groups for reliability.
+- **Repair Toolbar with SAM** *(v1.1)* — Fix the generative mask locally with Rectangle/Lasso + Clear / Assign / SAM-click; commit writes `.npy` with a `.npy.bak` backup.
+- **DWVF — Depth-Weighted Visibility Fusion** *(v2.0.0)* — Multi-group masks are merged per-pixel by argmax of `1 / depth`, so closer objects win over farther ones.
+- **Grounding DINO Auto-Annotation** — Open-vocabulary detection generates scatter-point seeds from class names.
+- **Optical Flow Propagation** — GMFlow propagates scatter labels across consecutive frames.
+- **2D → 3D Label Lifting** — Projects 2D masks onto LiDAR using calibration; explicit `2D Segment` → `LiDAR Segment` split (v2.0.0).
+- **NAMF Label Fusion** — Neighborhood-Assisted Majority Fusion resolves multi-camera conflicts via cKDTree voting.
+- **CRF Refinement** — Dense CRF post-processing improves label boundary quality using depth and visibility.
+- **Multi-Camera Support** — `image_0` ~ `image_5` with per-camera calibration (`Pk`, `Trk`).
+- **Dual PointCloud View + Visible Files dock** *(v2.0.0)* — Side-by-side before/after 3D views plus one-click browsing of every debug artifact.
+- **Debug Depth Export** *(v2.0.0)* — Rainbow PNG + alpha overlay of the DWVF depth map, toggleable in Settings → Experiment.
+- **SemanticKITTI Compatible** — velodyne `.bin`, `calib.txt`, label `.npy`; PLY export for 3D review.
 
 ---
 
@@ -45,12 +62,15 @@ ScatterLabel/
 │   └── geometry.py         # Calibration reading, frustum filtering, projection
 ├── services/
 │   ├── auto_annotator.py   # Grounding DINO auto scatter-point annotation
-│   ├── image_seg.py        # SAMWrapper — SAM inference & mask saving
-│   ├── semantic.py         # SemanticPipeline — 2D→3D full pipeline
+│   ├── image_seg.py        # SAMWrapper — SAM inference (used for repair)
+│   ├── mask_generator.py   # v2.0.0 — generative 2D backend + presence filter + prompt
+│   ├── gen_semantic.py     # v2.0.0 — wraps MaskGenerator, DWVF merge, visible_subdir
+│   ├── semantic.py         # SemanticPipeline — run_2d (generative + depth-vis) / run_3d (CRF + NAMF)
+│   ├── repair_session.py   # v1.1 — in-memory editor for seg2d_raw .npy
 │   ├── optical_flow.py     # GMFlow inference & scatter-point propagation
 │   ├── label_fuser.py      # NAMFLabelFuser — multi-camera label fusion
 │   ├── def_function.py     # Helper functions
-│   └── dataset_index.py    # DatasetIndex — SQLite annotation path registry
+│   └── dataset_index.py    # DatasetIndex — SQLite index (json/seg/seg2d_raw/seg3d/gen_dir)
 ├── CRF/
 │   ├── projector.py        # PointCloudProjector — 3D→2D depth/visibility
 │   ├── crf_refiner.py      # CRFRefiner — pydensecrf wrapper
@@ -62,7 +82,8 @@ ScatterLabel/
 │   └── segment_anything/   # SAM source
 ├── GroundingDINO/          # Grounding DINO source (open-vocabulary detection)
 ├── ui/
-│   ├── widgets.py          # PointCloudWidget, ToolTip
+│   ├── widgets.py          # PointCloudWidget (dual), ImageSegWidget, ToolTip
+│   ├── repair_toolbar.py   # v1.1 — floating repair dock (Rect/Lasso + Clear/Assign/SAM)
 │   ├── layouts.py          # FlowLayout
 │   └── qss/                # Qt stylesheets
 ├── visualization/
@@ -85,45 +106,57 @@ ScatterLabel/
 
 ---
 
-## Data Flow
+## Data Flow (v2.0.0)
 
 ```
-User clicks on image object
-        │
-        ▼
-SAMWrapper.segment_to_file()
-  → SAM generates 2D instance mask
-  → Mask saved to image_X/segment/
-        │
-        ▼
-Scatter label JSON saved
-  (DatasetIndex → <seq>_cam<idx>_<stem>.json)
-        │
-        ▼
-[Optional] Grounding DINO Auto-Annotation
-  → Open-vocabulary detection generates scatter points from class names
-        │
-        ▼
-[Optional] GMFlow Optical Flow
-  → Propagates scatter points to adjacent frames
-        │
-        ▼
-SemanticPipeline.run_2d3d()
-  1. Load velodyne .bin point cloud
-  2. read_calib() → P_map, Tr_map
-  3. select_points_in_frustum() → visible points
-  4. PointCloudProjector → depth map & visibility
-  5. map_pointcloud_to_image() → pixel-point correspondence
-  6. Sample label from scatter JSON masks
-  7. NAMFLabelFuser → resolve multi-camera conflicts
-  8. CRFRefiner → boundary refinement
-        │
-        ▼
-Output
-  → label_3D/<stem>.npy   (per-point semantic labels)
-  → label_2D/<stem>.png   (projected label visualization)
-  → <stem>.ply            (colored point cloud for 3D review)
+                    ┌─── Stage 1: 2D Segment ───┐
+Open image ─▶ [2D Segment button]
+                          │
+                          ▼
+      PointCloudProjector.project(image, velodyne)
+          → depth_map (completed, DWVF sorting key)
+          → [optional] depth_rainbow.png + depth_overlay.png
+                          │
+                          ▼
+      OpenAI Vision presence-filter (gpt-5.4)
+          → visible classes + grouped vocabulary
+                          │
+                          ▼
+      OpenAI Image-Edit backend (gpt-image-1.5)
+          → N candidate mask groups (flat-color)
+                          │
+                          ▼
+      DWVF merge (argmax over 1/depth)  or  priority-cid fallback
+          → merged class-id map [1,H,W] uint8
+                          │
+                          ▼
+      Write   seg2d_raw.npy   → DatasetIndex.upsert_seg2d_raw
+              seg_vis.png     → DatasetIndex.upsert_seg
+              gen_dir/*.png   → DatasetIndex.upsert_gen_dir
+
+                    ── [Optional] Repair Toolbar ──
+      Rect/Lasso select → Clear / Assign / SAM refine → Commit (.npy + .npy.bak)
+
+                    ┌─── Stage 2: LiDAR Segment ───┐
+                                    │
+                                    ▼
+      Read seg2d_raw + velodyne .bin + calib
+                                    │
+                                    ▼
+      PointCloudProjector.project → depth + visibility masks
+      map_pointcloud_to_image     → pixel-point correspondence
+      Sample class-id per point from seg2d_raw
+      CRFRefiner.fill_only_unlabeled → boundary polish
+      NAMFLabelFuser.fuse           → multi-camera consensus (cKDTree vote)
+                                    │
+                                    ▼
+      Output
+        → label_3D/<stem>.npy   (per-point semantic labels)
+        → label_2D/<stem>.png   (projected label visualization)
+        → <stem>.ply            (colored point cloud for 3D review)
 ```
+
+> **Optional pre-steps** (unchanged from v1.x): Grounding DINO auto-annotation for scatter seeds, GMFlow optical-flow propagation across adjacent frames.
 
 ---
 
@@ -134,6 +167,7 @@ Output
 - Python 3.10
 - CUDA 11.8
 - conda environment
+- **OpenAI API access** *(v2.0.0)* — the generative 2D backend calls `gpt-image-1.5` and `gpt-5.4` via the `openai` SDK. Set `OPENAI_API_KEY` before launch. If you cannot reach OpenAI, disable the backend and rely on the v1.1 SAM + repair workflow.
 
 ### Install Dependencies
 
@@ -214,7 +248,31 @@ labels_3D: /path/to/dataset/label_3D
 label_2D: /path/to/dataset/label_2D
 calib: /path/to/dataset/calib.txt
 optical_path: /path/to/gm_flow_output
+visible: /path/to/dataset/Visible          # v2.0.0 — generative output + debug artifacts
+
+# v2.0.0 — Mask fusion & debug
+use_dwvf: true                             # Depth-Weighted Visibility Fusion
+export_depth_vis: true                     # write depth_rainbow.png + depth_overlay.png
+
+# v2.0.0 — Generative 2D segmentation
+generative:
+  backend:
+    name: openai
+    model: gpt-image-1.5                   # image-edit backend
+    quality: high
+    input_fidelity: high
+  presence:
+    name: openai_vision
+    model: gpt-5.4                         # class-presence + grouping
+    max_image_side: 1024
+  group_size: 3                            # classes per generation call
+  max_overlap: 1                           # allow this many classes to repeat across groups
+  max_workers: 4                           # parallel generation calls
+  save_raw: false
+  use_proxy: true                          # use proxy RGB palette for cleaner model output
 ```
+
+> **API key**: set `OPENAI_API_KEY` in your shell environment before launching the app.
 
 Edit `config/scatter_label.yaml` to define your semantic label set (compatible with SemanticKITTI):
 
@@ -241,17 +299,21 @@ cd /path/to/ScatterLabel
 python -m ScatterLabel.app
 ```
 
-### Annotation Workflow
+### Annotation Workflow (v2.0.0)
 
-1. **Open Directory** — Click the folder icon or use `File → Open Dir` to load a dataset sequence.
-2. **Select Image** — Browse image files in the left file panel.
-3. **Click to Label** — Select a semantic label from the label panel, then click on objects in the image view.
-4. **Auto Annotate** — Use Grounding DINO to automatically generate scatter points from class names.
-5. **Image Segment** (`Tools → Image Segment`) — Run SAM segmentation on the current image.
-6. **Propagate with Optical Flow** (`Tools → Optical Flow`) — Propagate scatter labels to neighboring frames using GMFlow.
-7. **LiDAR Segment** (`Tools → LiDAR Segment`) — Run the full 2D→3D pipeline to generate semantic labels on the point cloud.
-8. **Repair Mask** (`Tools → Repair Mask`) — Open the floating repair toolbar to fix 2D segmentation errors with Lasso/Rect + Clear/Assign/SAM, then *Commit* (auto `.bak` backup) or *Rollback*.
-9. **Save / Load Annotations** — Use `File → Save Annotations` / `Load Annotations`.
+The recommended flow is *generate → repair → lift*:
+
+1. **Open Directory** — `File → Open Dir` to load a SemanticKITTI-style sequence.
+2. **Select Image** — Browse frames in the left file panel.
+3. **2D Segment** — Click the `2D Segment` button (or `Tools → 2D Segment`). The presence-filter (`gpt-5.4`) prunes the class vocabulary; the image-edit model (`gpt-image-1.5`) generates N mask groups; DWVF merges them using the projected depth. Results land in `<Visible>/<seq>/<cam>/<stem>/` and `seg2d_raw.npy` is registered in the index.
+4. **Repair Mask** *(optional but usually needed)* — `Tools → Repair Mask` opens the floating toolbar. Use Rect/Lasso to select a region, then Clear / Assign / SAM-refine; **Commit** persists the edit (with `.npy.bak`) or **Rollback** discards it.
+5. **LiDAR Segment** — Click the `LiDAR Segment` button. Reads `seg2d_raw`, projects to 3D, runs CRF + NAMF fusion, writes `label_3D/*.npy`, `label_2D/*.png`, and a colored `.ply`.
+6. **Auto Annotate** *(optional)* — Use Grounding DINO for scatter-point seeds on frames where the generative model needs a hint.
+7. **Propagate with Optical Flow** *(optional)* — `Tools → Optical Flow` propagates scatter points to neighboring frames via GMFlow.
+8. **Inspect Debug Artifacts** *(v2.0.0)* — Use the Visible Files dock to browse `depth_rainbow.png`, `depth_overlay.png`, individual mask groups, and the merged visualization.
+9. **Save / Load Annotations** — `File → Save / Load Annotations`.
+
+> **Migration from v1.x**: the old one-shot `LiDAR Segment` is now two buttons. If you still want click-SAM as the primary segmenter (v1.x behavior), disable the generative backend or fall back to `git checkout v1.1.0`.
 
 ---
 
