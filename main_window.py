@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (
     QMainWindow, QAction, QFileDialog, QVBoxLayout, QWidget, QSplitter,
     QPushButton, QListWidget, QHBoxLayout, QLabel, QScrollArea, QDockWidget,
     QSlider, QMessageBox, QListWidgetItem, QDialog, QStackedWidget,
-    QRadioButton, QButtonGroup, QSizePolicy, QApplication
+    QRadioButton, QButtonGroup, QSizePolicy, QApplication, QInputDialog
 )
 from PyQt5.QtCore import Qt, QPoint, QSize, QEvent, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QPixmap, QColor, QPainter, QPen, QIcon, QFont
