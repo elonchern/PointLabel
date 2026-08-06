@@ -68,3 +68,8 @@ generative:
   save_raw: false
   use_proxy: true
 export_depth_vis: true
+
+# SAM 2 temporal propagation
+sam2_checkpoint: checkpoint/sam2_hiera_base_plus.pt
+sam2_model_cfg: sam2_hiera_b+.yaml
+propagate_n_frames: 5

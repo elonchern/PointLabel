@@ -75,6 +75,7 @@ class SettingsDialog(QDialog):
 
         gpu                = self.get_selected_gpus() if hasattr(self, "get_selected_gpus") else []
         iterations         = int(self.iterations_spin.value()) if hasattr(self, "iterations_spin") else 10
+        propagate_n_frames = int(self.propagate_n_spin.value()) if hasattr(self, "propagate_n_spin") else 5
         labels_3D_vis      = bool(self.chk_labels3d_vis.isChecked()) if hasattr(self, "chk_labels3d_vis") else False
         model_type         = self.combo_model_type.currentText() if hasattr(self, "combo_model_type") else "vit_h"
         save_opt_flow      = bool(self.chk_save_opt_flow.isChecked()) if hasattr(self, "chk_save_opt_flow") else False
@@ -125,6 +126,17 @@ class SettingsDialog(QDialog):
         self.iterations_spin.setValue(default_iters)
         self.iterations_spin.setToolTip("Iterations (1–30)")
         form.addRow("Iterations:", self.iterations_spin)
+
+        # ===== SAM 2 传播帧数（1-10）=====
+        self.propagate_n_spin = QSpinBox()
+        self.propagate_n_spin.setRange(1, 10)
+        self.propagate_n_spin.setSingleStep(1)
+        default_n = getattr(self.config, "propagate_n_frames", 5)
+        if not isinstance(default_n, int) or not (1 <= default_n <= 10):
+            default_n = 5
+        self.propagate_n_spin.setValue(default_n)
+        self.propagate_n_spin.setToolTip("SAM 2 propagation: number of frames to propagate forward (1–10)")
+        form.addRow("Propagate N Frames:", self.propagate_n_spin)
 
         # ===== Seg Overlay Alpha (0.00–1.00) =====
         try:
@@ -518,6 +530,7 @@ class SettingsDialog(QDialog):
         # 运行参数
         self.config.gpu = self.get_selected_gpus()
         self.config.iterations = int(self.iterations_spin.value())
+        self.config.propagate_n_frames = int(self.propagate_n_spin.value()) if hasattr(self, "propagate_n_spin") else 5
         self.config.labels_3D_vis = bool(self.chk_labels3d_vis.isChecked())
         self.config.model_type = self.combo_model_type.currentText()
         self.config.save_opt_flow = bool(self.chk_save_opt_flow.isChecked())

@@ -74,6 +74,34 @@ class _3DWorker(QThread):
             self.error.emit(str(e))
 
 
+class _TemporalWorker(QThread):
+    """后台线程：SAM 2 时序传播，写出 seg2d_raw 并注册到 DatasetIndex。"""
+    progress = pyqtSignal(int, int, str)   # (done, total, frame_path)
+    finished = pyqtSignal(dict)            # {frame_path: npy_path, ...}
+    error    = pyqtSignal(str)
+
+    def __init__(self, propagator, source_image_path, frame_paths, ann_index, save_dir):
+        super().__init__()
+        self.propagator        = propagator
+        self.source_image_path = source_image_path
+        self.frame_paths       = frame_paths
+        self.ann_index         = ann_index
+        self.save_dir          = save_dir
+
+    def run(self):
+        try:
+            results = self.propagator.propagate(
+                self.source_image_path,
+                self.frame_paths,
+                self.ann_index,
+                self.save_dir,
+                progress_callback=lambda done, total, fp: self.progress.emit(done, total, fp),
+            )
+            self.finished.emit(results or {})
+        except Exception as e:
+            self.error.emit(str(e))
+
+
 class ScatterLabel(QMainWindow):
     def __init__(self, config: ParameterConfig):
         super().__init__()
@@ -176,6 +204,11 @@ class ScatterLabel(QMainWindow):
         repairAction.setFont(font)
         repairAction.triggered.connect(self.enterRepairMode)
         toolMenu.addAction(repairAction)
+
+        propagateAction = QAction("Propagate Mask (SAM 2)", self)
+        propagateAction.setFont(font)
+        propagateAction.triggered.connect(self.propagate_mask_sam2)
+        toolMenu.addAction(propagateAction)
 
         viewMenu = menubar.addMenu("View")
         repairToolbarAction = QAction("Repair Toolbar", self)
@@ -1111,6 +1144,67 @@ class ScatterLabel(QMainWindow):
             except Exception:
                 pass
         self._refreshVisibleFiles()
+
+    def propagate_mask_sam2(self):
+        """Propagate the current frame\'s seg2d_raw to the next N frames via SAM 2."""
+        if not getattr(self, "current_file", None):
+            QMessageBox.warning(self, "No Image", "Please open an image first!")
+            return
+        # Check source seg2d_raw exists
+        try:
+            self.ann_index.resolve_seg2d_raw(self.current_file)
+        except FileNotFoundError:
+            QMessageBox.warning(
+                self, "No Seg2D Raw",
+                "Run 2D Segment on this frame first to generate seg2d_raw.",
+            )
+            return
+        # Ask for frame count (pre-fill from config)
+        default_n = int(getattr(self.config, "propagate_n_frames", 5))
+        n, ok = QInputDialog.getInt(
+            self, "Propagate Mask (SAM 2)",
+            "Number of subsequent frames to propagate to (1–10):",
+            value=default_n, min=1, max=10,
+        )
+        if not ok:
+            return
+        frame_paths = self.ann_index.list_frames_after(self.current_file, n)
+        if not frame_paths:
+            QMessageBox.information(self, "No Next Frames",
+                                    "No subsequent frames found in this sequence.")
+            return
+        save_dir = getattr(self.config, "label_2D", "")
+        if not save_dir:
+            QMessageBox.warning(self, "No Label Dir",
+                                "Please configure label_2D directory in Settings → Storage.")
+            return
+        if not hasattr(self, "_temporal_propagator") or self._temporal_propagator is None:
+            from .services.temporal_propagator import TemporalPropagator
+            self._temporal_propagator = TemporalPropagator(self.config)
+        self.statusBar().showMessage(f"SAM 2 propagating to {len(frame_paths)} frames...")
+        self._temporal_worker = _TemporalWorker(
+            self._temporal_propagator,
+            self.current_file,
+            frame_paths,
+            self.ann_index,
+            save_dir,
+        )
+        self._temporal_worker.progress.connect(self._on_temporal_progress)
+        self._temporal_worker.finished.connect(self._on_temporal_done)
+        self._temporal_worker.error.connect(self._on_temporal_error)
+        self._temporal_worker.start()
+
+    def _on_temporal_progress(self, done: int, total: int, frame_path: str):
+        fname = os.path.basename(frame_path)
+        self.statusBar().showMessage(f"SAM 2 propagating… {done}/{total}: {fname}")
+
+    def _on_temporal_done(self, results: dict):
+        n = len(results)
+        self.statusBar().showMessage(f"SAM 2 propagation done: {n} frame(s) written.", 15000)
+
+    def _on_temporal_error(self, msg: str):
+        QMessageBox.critical(self, "SAM 2 Propagation Error", msg)
+        self.statusBar().showMessage("SAM 2 propagation failed.", 8000)
 
     def _on_2d_error(self, msg: str):
         self.btnSegment2D.setEnabled(True)
