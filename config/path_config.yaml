@@ -71,5 +71,5 @@ export_depth_vis: true
 
 # SAM 2 temporal propagation
 sam2_checkpoint: checkpoint/sam2.1_hiera_base_plus.pt
-sam2_model_cfg: sam2.1/sam2.1_hiera_b+.yaml
+sam2_model_cfg: configs/sam2.1/sam2.1_hiera_b+.yaml
 propagate_n_frames: 5
