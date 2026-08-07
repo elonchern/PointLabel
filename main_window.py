@@ -313,11 +313,6 @@ class PointLabel(QMainWindow):
         setMenu = menubar.addMenu("Settings")
         
         font = QFont("DejaVu Sans", 12)  # 字体设置为微软雅黑，大小为12
-        openFileAction = QAction("Open File", self)
-        openFileAction.setFont(font)
-        openFileAction.triggered.connect(self.openFile)
-        fileMenu.addAction(openFileAction)
-        
         openDirAction = QAction("Open Dir", self)
         openDirAction.setFont(font)
         openDirAction.triggered.connect(self.openFolder)
@@ -327,11 +322,6 @@ class PointLabel(QMainWindow):
 #         saveDataAction.setFont(font)
 #         saveDataAction.triggered.connect(self.saveAnnotations)
 #         fileMenu.addAction(saveDataAction)
-
-        loadDataAction = QAction("Load Annotations", self)
-        loadDataAction.setFont(font)
-        loadDataAction.triggered.connect(self.loadAnnotations)
-        fileMenu.addAction(loadDataAction)
 
         setLabelAction = QAction("Set Label", self)
         setLabelAction.setFont(font)
@@ -406,17 +396,6 @@ class PointLabel(QMainWindow):
         self.btnOpenFolder.clicked.connect(self.openFolder)
         leftPanel.addWidget(self.btnOpenFolder)
         
-
-        self.btnOpenFile = QPushButton() # Open File
-        self.btnOpenFile.setIcon(QIcon(os.path.join(icon_dir, 'File.png'))) # 设置图标路径
-        self.btnOpenFile.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
-        self.btnOpenFile.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
-        self.btnOpenFile.setToolTip('Open File')
-        self.btnOpenFile.setToolTipDuration(1000)
-        self.btnOpenFile.installEventFilter(self)
-        self._toolTip.hide()  
-        self.btnOpenFile.clicked.connect(self.openFile)
-        leftPanel.addWidget(self.btnOpenFile)
 
         self.btnSetLabel = QPushButton() # Set Label
         self.btnSetLabel.setIcon(QIcon(os.path.join(icon_dir, 'Label.png')))  # 设置图标路径
