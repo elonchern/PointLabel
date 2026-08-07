@@ -194,13 +194,14 @@ class RepairToolbar(QDockWidget):
             lambda on: on and self.repairToolChanged.emit('sam')
         )
         self.btnSam.toggled.connect(self._updateApplyState)
-        self.btnSamBatch.toggled.connect(
+        # clicked fires only on user interaction; toggled also fires on programmatic setChecked
+        self.btnSamBatch.clicked.connect(
             lambda on: self.samSubModeChanged.emit('batch' if on else 'live')
         )
-        self.btnSamBatch.toggled.connect(self._updateApplyState)
-        self.btnSamBatch.toggled.connect(
+        self.btnSamBatch.clicked.connect(
             lambda on: self.btnSamBatch.setText('●' if on else '○')
         )
+        self.btnSamBatch.toggled.connect(self._updateApplyState)
         h.addWidget(self.btnClear)
         h.addWidget(self.btnAssign)
         h.addWidget(self.btnSam)
@@ -265,7 +266,10 @@ class RepairToolbar(QDockWidget):
             b.setChecked(False)
         self._selGroup.setExclusive(True)
         self._repGroup.setExclusive(True)
+        self.btnSamBatch.blockSignals(True)
         self.btnSamBatch.setChecked(False)
+        self.btnSamBatch.setText('○')
+        self.btnSamBatch.blockSignals(False)
         self._updateApplyState()
 
     def _uncheck_group(self, group):

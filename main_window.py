@@ -1552,8 +1552,16 @@ class ScatterLabel(QMainWindow):
         if s is not None:
             s.end_sam_session()
             s.clear_scatter_points()
-        self._repair_sam_submode = 'live'
         tb = getattr(self, "_repair_toolbar", None)
+        # Reset batch sub-mode only when leaving SAM; keep submode if SAM is re-triggered
+        if tool != 'sam':
+            self._repair_sam_submode = 'live'
+            if tb is not None:
+                tb.btnSamBatch.blockSignals(True)
+                tb.btnSamBatch.setChecked(False)
+                tb.btnSamBatch.setText('○')
+                tb.btnSamBatch.blockSignals(False)
+                tb._updateApplyState()
         if tb is None:
             return
         # Cross-group exclusivity: picking a repair tool must release the
