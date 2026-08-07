@@ -21,11 +21,11 @@ from .dialogs.settings_dialog import SettingsDialog
 from .core.config import LabelConfig, ParameterConfig
 from .core.geometry import read_calib, select_points_in_frustum
 from .services.image_seg import SAMWrapper
-from .services.optical_flow import run_optical_flow
+# from .services.optical_flow import run_optical_flow
 from .services.semantic import SemanticPipeline
 from .services.dataset_index import DatasetIndex
 from .visualization.visualize import point2cam_label, labeled_point2ply
-from .services import auto_annotator
+# from .services import auto_annotator
 from .utlis.check_dir import ensure_dir_exists
 
 class _2DWorker(QThread):
@@ -165,10 +165,10 @@ class ScatterLabel(QMainWindow):
         openDirAction.triggered.connect(self.openFolder)
         fileMenu.addAction(openDirAction)
 
-        saveDataAction = QAction("Save Annotations", self)
-        saveDataAction.setFont(font)
-        saveDataAction.triggered.connect(self.saveAnnotations)
-        fileMenu.addAction(saveDataAction)
+#         saveDataAction = QAction("Save Annotations", self)
+#         saveDataAction.setFont(font)
+#         saveDataAction.triggered.connect(self.saveAnnotations)
+#         fileMenu.addAction(saveDataAction)
 
         loadDataAction = QAction("Load Annotations", self)
         loadDataAction.setFont(font)
@@ -180,25 +180,25 @@ class ScatterLabel(QMainWindow):
         setLabelAction.triggered.connect(self.setLabel)
         editMenu.addAction(setLabelAction)
         
-        segmentAction = QAction("Image Segment", self)
-        segmentAction.setFont(font)
-        segmentAction.triggered.connect(self.segment_image)
-        toolMenu.addAction(segmentAction)
+#         segmentAction = QAction("Image Segment", self)
+#         segmentAction.setFont(font)
+#         segmentAction.triggered.connect(self.segment_image)
+#         toolMenu.addAction(segmentAction)
         
         semanticAction = QAction("LiDAR Segment", self)
         semanticAction.setFont(font)
         semanticAction.triggered.connect(self.semantic_segment)
         toolMenu.addAction(semanticAction)
         
-        opticalAction = QAction("Optical Flow", self)
-        opticalAction.setFont(font)
-        opticalAction.triggered.connect(self.optical_flow)
-        toolMenu.addAction(opticalAction)
+#         opticalAction = QAction("Optical Flow", self)
+#         opticalAction.setFont(font)
+#         opticalAction.triggered.connect(self.optical_flow)
+#         toolMenu.addAction(opticalAction)
 
-        autoAnnotateAction = QAction("Auto Annotate", self)
-        autoAnnotateAction.setFont(font)
-        autoAnnotateAction.triggered.connect(self.auto_annotate)
-        toolMenu.addAction(autoAnnotateAction)
+#         autoAnnotateAction = QAction("Auto Annotate", self)
+#         autoAnnotateAction.setFont(font)
+#         autoAnnotateAction.triggered.connect(self.auto_annotate)
+#         toolMenu.addAction(autoAnnotateAction)
 
         repairAction = QAction("Repair Mask", self)
         repairAction.setFont(font)
@@ -271,27 +271,27 @@ class ScatterLabel(QMainWindow):
         self.btnSetLabel.clicked.connect(self.setLabel)
         leftPanel.addWidget(self.btnSetLabel)
     
-        self.btnSave = QPushButton() # Save Annotations
-        self.btnSave.setIcon(QIcon(os.path.join(icon_dir, 'Save.png')))  # 设置图标路径
-        self.btnSave.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
-        self.btnSave.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
-        self.btnSave.setToolTip('Save Label')
-        self.btnSave.setToolTipDuration(1000)
-        self.btnSave.installEventFilter(self)
-        self._toolTip.hide()  
-        self.btnSave.clicked.connect(self.saveAnnotations)
-        leftPanel.addWidget(self.btnSave)
+#         self.btnSave = QPushButton() # Save Annotations
+#         self.btnSave.setIcon(QIcon(os.path.join(icon_dir, 'Save.png')))  # 设置图标路径
+#         self.btnSave.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+#         self.btnSave.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+#         self.btnSave.setToolTip('Save Label')
+#         self.btnSave.setToolTipDuration(1000)
+#         self.btnSave.installEventFilter(self)
+#         self._toolTip.hide()  
+#         self.btnSave.clicked.connect(self.saveAnnotations)
+#         leftPanel.addWidget(self.btnSave)
         
-        self.btnSegment = QPushButton() # Image Segment
-        self.btnSegment.setIcon(QIcon(os.path.join(icon_dir, 'meta.png')))  # 设置图标路径
-        self.btnSegment.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
-        self.btnSegment.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
-        self.btnSegment.setToolTip('SAM')
-        self.btnSegment.setToolTipDuration(1000)
-        self.btnSegment.installEventFilter(self)
-        self._toolTip.hide()  
-        self.btnSegment.clicked.connect(self.segment_image)
-        leftPanel.addWidget(self.btnSegment)
+#         self.btnSegment = QPushButton() # Image Segment
+#         self.btnSegment.setIcon(QIcon(os.path.join(icon_dir, 'meta.png')))  # 设置图标路径
+#         self.btnSegment.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+#         self.btnSegment.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+#         self.btnSegment.setToolTip('SAM')
+#         self.btnSegment.setToolTipDuration(1000)
+#         self.btnSegment.installEventFilter(self)
+#         self._toolTip.hide()  
+#         self.btnSegment.clicked.connect(self.segment_image)
+#         leftPanel.addWidget(self.btnSegment)
 
         self.btnSegment2D = QPushButton() # 2D Generative Segment
         self.btnSegment2D.setIcon(QIcon(os.path.join(icon_dir, '2D.png')))
@@ -315,16 +315,16 @@ class ScatterLabel(QMainWindow):
         self.btnSemantic.clicked.connect(self.semantic_segment)
         leftPanel.addWidget(self.btnSemantic)
         
-        self.btnOptical = QPushButton() # Optical Flow
-        self.btnOptical.setIcon(QIcon(os.path.join(icon_dir, 'Optical.png')))  # 设置图标路径
-        self.btnOptical.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
-        self.btnOptical.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
-        self.btnOptical.setToolTip('Optical Flow')
-        self.btnOptical.setToolTipDuration(1000)
-        self.btnOptical.installEventFilter(self)
-        self._toolTip.hide()  
-        self.btnOptical.clicked.connect(self.optical_flow)
-        leftPanel.addWidget(self.btnOptical)
+#         self.btnOptical = QPushButton() # Optical Flow
+#         self.btnOptical.setIcon(QIcon(os.path.join(icon_dir, 'Optical.png')))  # 设置图标路径
+#         self.btnOptical.setIconSize(QSize(50, 50))  # 设置图标的大小 (宽度, 高度)
+#         self.btnOptical.setStyleSheet("background: transparent; border: none;") # 设置按钮背景透明
+#         self.btnOptical.setToolTip('Optical Flow')
+#         self.btnOptical.setToolTipDuration(1000)
+#         self.btnOptical.installEventFilter(self)
+#         self._toolTip.hide()  
+#         self.btnOptical.clicked.connect(self.optical_flow)
+#         leftPanel.addWidget(self.btnOptical)
         
 
         
@@ -342,16 +342,16 @@ class ScatterLabel(QMainWindow):
         leftPanel.addWidget(self.btnMoveImage)  # 添加到 leftPanel 最前面或指定位置  
 
         # 自动标注按钮
-        self.btnAutoAnnotate = QPushButton()
-        self.btnAutoAnnotate.setIcon(QIcon(os.path.join(icon_dir, 'Auto.png')))
-        self.btnAutoAnnotate.setIconSize(QSize(50, 50))
-        self.btnAutoAnnotate.setStyleSheet("background: transparent; border: none;")
-        self.btnAutoAnnotate.setToolTip('Auto Annotate')
-        self.btnAutoAnnotate.setToolTipDuration(1000)
-        self.btnAutoAnnotate.installEventFilter(self)
-        self._toolTip.hide()
-        self.btnAutoAnnotate.clicked.connect(self.auto_annotate)
-        leftPanel.addWidget(self.btnAutoAnnotate)
+#         self.btnAutoAnnotate = QPushButton()
+#         self.btnAutoAnnotate.setIcon(QIcon(os.path.join(icon_dir, 'Auto.png')))
+#         self.btnAutoAnnotate.setIconSize(QSize(50, 50))
+#         self.btnAutoAnnotate.setStyleSheet("background: transparent; border: none;")
+#         self.btnAutoAnnotate.setToolTip('Auto Annotate')
+#         self.btnAutoAnnotate.setToolTipDuration(1000)
+#         self.btnAutoAnnotate.installEventFilter(self)
+#         self._toolTip.hide()
+#         self.btnAutoAnnotate.clicked.connect(self.auto_annotate)
+#         leftPanel.addWidget(self.btnAutoAnnotate)
         
         
         
@@ -905,49 +905,49 @@ class ScatterLabel(QMainWindow):
         print(f"Clicked at: ({x}, {y}) -> Label: {self.active_label}")
         self.updateImageWithPoints(self.current_file)
 
-    def saveAnnotations(self):
-        if not self.click_data:
-            QMessageBox.warning(self, "No Data", "No annotations to save!")
-            return
+#     def saveAnnotations(self):
+#         if not self.click_data:
+#             QMessageBox.warning(self, "No Data", "No annotations to save!")
+#             return
 
-        try:
+#         try:
             # 推荐默认文件名（例：04_cam2_000000.json）
-            default_name = self.ann_index.default_json_name(self.current_file)
-        except Exception as e:
-            QMessageBox.critical(self, "Save Error", f"生成默认文件名失败：\n{e}")
-            return
+#             default_name = self.ann_index.default_json_name(self.current_file)
+#         except Exception as e:
+#             QMessageBox.critical(self, "Save Error", f"生成默认文件名失败：\n{e}")
+#             return
 
         # 统一保存目录 = config.scatter_label
-        folder = getattr(self.config, "scatter_label", os.path.dirname(self.current_file))
-        os.makedirs(folder, exist_ok=True)
+#         folder = getattr(self.config, "scatter_label", os.path.dirname(self.current_file))
+#         os.makedirs(folder, exist_ok=True)
 
 
 
-        try:
+#         try:
             # 已有映射则覆盖原 JSON，并自动更新数据库记录
-            save_path = self.ann_index.update(self.current_file, self.click_data)
-        except FileNotFoundError:
+#             save_path = self.ann_index.update(self.current_file, self.click_data)
+#         except FileNotFoundError:
             # 首次保存：用默认命名与 labels_root，写文件并入库
-            save_path = self.ann_index.save(self.current_file, self.click_data)
-        except Exception as e:
-            QMessageBox.critical(self, "Save Error", f"保存失败：\n{e}")
-            return
+#             save_path = self.ann_index.save(self.current_file, self.click_data)
+#         except Exception as e:
+#             QMessageBox.critical(self, "Save Error", f"保存失败：\n{e}")
+#             return
 
-        self.statusBar().showMessage(f"Annotation saved: {save_path}", 5000)
+#         self.statusBar().showMessage(f"Annotation saved: {save_path}", 5000)
 
 
 
         # 刷新 Annotation Files 列表
-        self._populateAnnotationFiles()
+#         self._populateAnnotationFiles()
 
 
-    def loadAnnotations(self):
-        load_path, _ = QFileDialog.getOpenFileName(self, "Load Annotations", "", "JSON Files (*.json)")
-        if load_path:
-            with open(load_path, 'r') as f:
-                self.click_data = json.load(f)
-            self.updateImageWithPoints(self.current_file)
-            QMessageBox.information(self, "Loaded", f"Loaded annotations from {load_path}")
+#     def loadAnnotations(self):
+#         load_path, _ = QFileDialog.getOpenFileName(self, "Load Annotations", "", "JSON Files (*.json)")
+#         if load_path:
+#             with open(load_path, 'r') as f:
+#                 self.click_data = json.load(f)
+#             self.updateImageWithPoints(self.current_file)
+#             QMessageBox.information(self, "Loaded", f"Loaded annotations from {load_path}")
 
     def _populateAnnotationFiles(self):
         # v2.0.0: Annotation Files dock 已被 Visible Files dock 替换。
@@ -1045,65 +1045,65 @@ class ScatterLabel(QMainWindow):
             print(f"PLY文件 {ply_path} 不存在")            
             
             
-    def segment_image(self):
-        if not getattr(self, 'current_file', None) or not os.path.exists(self.current_file):
-            QMessageBox.warning(self, "No Image", "Please open an image first!")
-            return
-        sam = SAMWrapper(self.config.sam_checkpoint)
-        save_path = sam.segment_to_file(self.current_file)
-        self.loadImage(save_path, is_current_file=False)
-        QMessageBox.information(self, "Segmentation", f"Segmented image saved and loaded from:\n{save_path}")
+#     def segment_image(self):
+#         if not getattr(self, 'current_file', None) or not os.path.exists(self.current_file):
+#             QMessageBox.warning(self, "No Image", "Please open an image first!")
+#             return
+#         sam = SAMWrapper(self.config.sam_checkpoint)
+#         save_path = sam.segment_to_file(self.current_file)
+#         self.loadImage(save_path, is_current_file=False)
+#         QMessageBox.information(self, "Segmentation", f"Segmented image saved and loaded from:\n{save_path}")
 
-    def optical_flow(self):
+#     def optical_flow(self):
         
-        if not getattr(self, 'current_file', None):
-            return
-        try:
-            self.statusBar().showMessage("Running Optical Flow...")
-            QApplication.processEvents()
-            run_optical_flow(self.current_file, self.config, self)
-            self.statusBar().showMessage("Optical flow propagation completed!", 5000)
-            self._populateAnnotationFiles()
-        except Exception as e:
-            QMessageBox.critical(self, "Optical Flow Error", str(e))
+#         if not getattr(self, 'current_file', None):
+#             return
+#         try:
+#             self.statusBar().showMessage("Running Optical Flow...")
+#             QApplication.processEvents()
+#             run_optical_flow(self.current_file, self.config, self)
+#             self.statusBar().showMessage("Optical flow propagation completed!", 5000)
+#             self._populateAnnotationFiles()
+#         except Exception as e:
+#             QMessageBox.critical(self, "Optical Flow Error", str(e))
 
 
-    def auto_annotate(self):
-        """使用 Grounding DINO 自动生成散点标注，追加到当前 click_data。"""
-        if not getattr(self, 'current_file', None) or not os.path.exists(self.current_file):
-            QMessageBox.warning(self, "No Image", "Please open an image first!")
-            return
+#     def auto_annotate(self):
+#         """使用 Grounding DINO 自动生成散点标注，追加到当前 click_data。"""
+#         if not getattr(self, 'current_file', None) or not os.path.exists(self.current_file):
+#             QMessageBox.warning(self, "No Image", "Please open an image first!")
+#             return
 
-        label_names = list(self.labels.keys())
-        if not label_names:
-            QMessageBox.warning(self, "No Labels", "Please set labels first!")
-            return
+#         label_names = list(self.labels.keys())
+#         if not label_names:
+#             QMessageBox.warning(self, "No Labels", "Please set labels first!")
+#             return
 
-        try:
-            new_points = auto_annotator.detect(
-                self.current_file, label_names, self.config
-            )
-        except (ImportError, FileNotFoundError) as e:
-            QMessageBox.critical(self, "Auto Annotate Error", str(e))
-            return
-        except Exception as e:
-            QMessageBox.critical(self, "Auto Annotate Error",
-                                 f"Grounding DINO inference failed:\n{e}")
-            return
+#         try:
+#             new_points = auto_annotator.detect(
+#                 self.current_file, label_names, self.config
+#             )
+#         except (ImportError, FileNotFoundError) as e:
+#             QMessageBox.critical(self, "Auto Annotate Error", str(e))
+#             return
+#         except Exception as e:
+#             QMessageBox.critical(self, "Auto Annotate Error",
+#                                  f"Grounding DINO inference failed:\n{e}")
+#             return
 
-        if not new_points:
-            QMessageBox.information(self, "Auto Annotate",
-                                    "No instances detected in the current image.")
-            return
+#         if not new_points:
+#             QMessageBox.information(self, "Auto Annotate",
+#                                     "No instances detected in the current image.")
+#             return
 
-        self.click_data.extend(new_points)
-        self.updateImageWithPoints(self.current_file)
-        QMessageBox.information(
-            self, "Auto Annotate",
-            f"Detected {len(new_points)} scatter points.\n"
-            f"Total annotations: {len(self.click_data)}\n\n"
-            "You can now review, add, or remove points manually."
-        )
+#         self.click_data.extend(new_points)
+#         self.updateImageWithPoints(self.current_file)
+#         QMessageBox.information(
+#             self, "Auto Annotate",
+#             f"Detected {len(new_points)} scatter points.\n"
+#             f"Total annotations: {len(self.click_data)}\n\n"
+#             "You can now review, add, or remove points manually."
+#         )
 
     def segment_2d(self):
         """生成式 2D 分割：写出 seg2d_raw / 可视化 PNG / gen_dir。"""
