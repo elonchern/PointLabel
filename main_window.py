@@ -6,16 +6,17 @@ import re
 from plyfile import PlyData
 from PyQt5.QtWidgets import (
     QMainWindow, QAction, QFileDialog, QVBoxLayout, QWidget, QSplitter,
-    QPushButton, QListWidget, QHBoxLayout, QLabel, QScrollArea, QDockWidget,
+    QPushButton, QListWidget, QHBoxLayout, QLabel, QDockWidget,
     QSlider, QProgressBar, QMessageBox, QListWidgetItem, QDialog, QStackedWidget,
-    QRadioButton, QButtonGroup, QSizePolicy, QApplication, QInputDialog
+    QRadioButton, QButtonGroup, QSizePolicy, QApplication, QInputDialog,
+    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QGraphicsEllipseItem
 )
-from PyQt5.QtCore import Qt, QPoint, QSize, QEvent, QThread, pyqtSignal, QTimer
+from PyQt5.QtCore import Qt, QPoint, QSize, QEvent, QThread, pyqtSignal, QTimer, QRectF, QPointF
 from PyQt5.QtGui import QPixmap, QColor, QPainter, QPen, QIcon, QFont
 
 # ==== 相对导入：来自我们拆分后的模块 ====
 from .ui.layouts import FlowLayout
-from .ui.widgets import PointCloudWidget, ImageSegWidget, ToolTip
+from .ui.widgets import PointCloudWidget, ImageSegWidget, ToolTip, _ImageView
 from .dialogs.label_dialog import LabelDialog
 from .dialogs.settings_dialog import SettingsDialog
 from .core.config import LabelConfig, ParameterConfig
@@ -272,18 +273,13 @@ class PointLabel(QMainWindow):
         self.segmenter = None
         self.folderPath = None
         self.current_file = None
-        self.scale_factor = 1.0  # 初始缩放比例
+        self.scale_factor = 1.0
         self.drag_mode = False
-        self._drag_pos = None
-        self._zoom_smooth_timer = QTimer(self)
-        self._zoom_smooth_timer.setSingleShot(True)
-        self._zoom_smooth_timer.setInterval(200)
         
         self.initUI()
-        self._zoom_smooth_timer.timeout.connect(self._zoom_apply_smooth)
+        self._dot_items = []
+        self.imageView.installEventFilter(self)
         self.setMouseTracking(True)
-        self.image_label.setMouseTracking(True)
-        self.imageFrame.setMouseTracking(True)
     def initUI(self):
 
         self.ann_index = DatasetIndex(dataset_root_name="SemanticKITTI_mini", labels_root=self.config.scatter_label)
@@ -544,21 +540,17 @@ class PointLabel(QMainWindow):
                 
         # 创建中央面板（用于显示图片）
         # 图像显示区域
-        self.imageFrame = QScrollArea()
-        self.imageFrame.setWidgetResizable(True)
-        self.imageFrame.setStyleSheet("background-color: white;")
-        self.image_label = QLabel()
-        self.image_label.setAlignment(Qt.AlignCenter)
-        self.imageFrame.setWidget(self.image_label)
-
-        centerLayout.addWidget(self.imageFrame, stretch=1)
+        self.imageView = _ImageView(self)
+        self._scene = self.imageView.scene()
+        self._pixmap_item = QGraphicsPixmapItem()
+        self._scene.addItem(self._pixmap_item)
+        centerLayout.addWidget(self.imageView, stretch=1)
 
         # 添加缩放滑动条
         self.zoom_slider = QSlider(Qt.Horizontal)
-        self.zoom_slider.setRange(1, 300)  # 缩放范围从 1% 到 300%
-        self.zoom_slider.setValue(100)     # 默认100%比例
+        self.zoom_slider.setRange(1, 300)
+        self.zoom_slider.setValue(100)
         self.zoom_slider.valueChanged.connect(self.zoomImage)
-        self.zoom_slider.sliderReleased.connect(self._zoom_apply_smooth)
         centerLayout.addWidget(self.zoom_slider)       
         
 
@@ -697,72 +689,32 @@ class PointLabel(QMainWindow):
 
     def toggleDragMode(self):
         self.drag_mode = self.btnMoveImage.isChecked()
-        if self.drag_mode:
-            self.image_label.setCursor(Qt.OpenHandCursor)
-        else:
-            self.image_label.setCursor(Qt.ArrowCursor)
-
-    def mouseMoveEvent(self, event):
-        if self.drag_mode and self._drag_pos:
-            delta = event.globalPos() - self._drag_pos
-            self._drag_pos = event.globalPos()
-            hbar = self.imageFrame.horizontalScrollBar()
-            vbar = self.imageFrame.verticalScrollBar()
-            # block hbar to avoid double repaint; vbar.setValue triggers single repaint
-            hbar.blockSignals(True)
-            hbar.setValue(hbar.value() - delta.x())
-            hbar.blockSignals(False)
-            vbar.setValue(vbar.value() - delta.y())
-
-    def mouseReleaseEvent(self, event):
-        self._drag_pos = None
+        mode = QGraphicsView.ScrollHandDrag if self.drag_mode else QGraphicsView.NoDrag
+        self.imageView.setDragMode(mode)
 
     def zoomImage(self, value):
-        if self.image_label.pixmap() and self.current_file:
-            self.scale_factor = value / 100.0
-            self._zoom_apply_fast()
-            self._zoom_smooth_timer.start()
+        self.scale_factor = value / 100.0
+        self.imageView.resetTransform()
+        self.imageView.scale(self.scale_factor, self.scale_factor)
 
-    def _zoom_apply_fast(self):
-        base = getattr(self, "original_pixmap", None)
-        if base is None:
-            return
-        scaled = base.scaled(base.size() * self.scale_factor,
-                              Qt.KeepAspectRatio, Qt.FastTransformation)
-        painter = QPainter(scaled)
-        for entry in self.click_data:
-            x, y = entry["pos"]
-            x = int(x * self.scale_factor)
-            y = int(y * self.scale_factor)
-            label = entry["label"]
-            color = self.labels.get(label, QColor("red"))
-            pen = QPen(color)
-            pen.setWidth(2)
-            painter.setPen(pen)
-            painter.setBrush(color)
-            painter.drawEllipse(QPoint(x, y), 7, 7)
-        painter.end()
-        self.image_label.setPixmap(scaled)
-
-    def _zoom_apply_smooth(self):
-        self._zoom_smooth_timer.stop()
-        if self.current_file:
-            self.updateImageWithPoints(self.current_file)
 
 
     def eventFilter(self, obj, e: QEvent):
         if obj is self:
             return super().eventFilter(obj, e)
 
-        # Repair mode hijacks mouse events on the image label
-        if getattr(self, "_in_repair_mode", False) and obj is self.image_label:
+        # Route mouse events on the image view
+        if obj is self.imageView:
             et = e.type()
-            if et == QEvent.MouseButtonPress:
-                self._repair_mouse_press(e); return True
-            if et == QEvent.MouseMove:
-                self._repair_mouse_move(e); return True
-            if et == QEvent.MouseButtonRelease:
-                self._repair_mouse_release(e); return True
+            if getattr(self, "_in_repair_mode", False):
+                if et == QEvent.MouseButtonPress:
+                    self._repair_mouse_press(e); return True
+                if et == QEvent.MouseMove:
+                    self._repair_mouse_move(e); return True
+                if et == QEvent.MouseButtonRelease:
+                    self._repair_mouse_release(e); return True
+            elif not self.drag_mode and et == QEvent.MouseButtonPress:
+                self.imageClick(e); return True
 
         tip = self._toolTip
         if e.type() == QEvent.Enter:
@@ -884,13 +836,10 @@ class PointLabel(QMainWindow):
     def loadImage(self, filePath, is_current_file=True):
         # 显示图片：若有 raw 2D 标签 .npy，则按 α 半透明叠加
         self.original_pixmap = self._buildOverlayPixmap(filePath, is_current_file)
-        scaled_pixmap = self.original_pixmap.scaled(
-            self.original_pixmap.size() * self.scale_factor,
-            Qt.KeepAspectRatio,
-            Qt.SmoothTransformation
-        )
-        self.image_label.setPixmap(scaled_pixmap)
-        self.image_label.mousePressEvent = self.imageClick
+        self._pixmap_item.setPixmap(self.original_pixmap)
+        self._scene.setSceneRect(QRectF(self._pixmap_item.boundingRect()))
+        self.imageView.resetTransform()
+        self.imageView.scale(self.scale_factor, self.scale_factor)
 
         # 更新叠加点：当前帧(与点云绑定)才用 self.current_file；临时结果用传入的 filePath
         target_for_overlay = self.current_file if is_current_file else filePath
@@ -945,28 +894,19 @@ class PointLabel(QMainWindow):
         return
 
     def updateImageWithPoints(self, filePath):
-        base_pixmap = getattr(self, "original_pixmap", None) or QPixmap(filePath)
-        scaled_pixmap = base_pixmap.scaled(
-            base_pixmap.size() * self.scale_factor,
-            Qt.KeepAspectRatio,
-            Qt.SmoothTransformation
-        )
-
-        painter = QPainter(scaled_pixmap)
+        for item in self._dot_items:
+            self._scene.removeItem(item)
+        self._dot_items.clear()
         for entry in self.click_data:
-            x, y = entry["pos"]  # 原始图像下的坐标
-            x = int(x * self.scale_factor)
-            y = int(y * self.scale_factor)
+            x, y = entry["pos"]
             label = entry["label"]
             color = self.labels.get(label, QColor("red"))
-            pen = QPen(color)
-            pen.setWidth(2)
-            painter.setPen(pen)
-            painter.setBrush(color)
-            painter.drawEllipse(QPoint(x, y), 7, 7)
-        painter.end()
-
-        self.image_label.setPixmap(scaled_pixmap)
+            item = QGraphicsEllipseItem(x - 7, y - 7, 14, 14)
+            item.setBrush(color)
+            item.setPen(QPen(color.darker(150), 2))
+            item.setZValue(1)
+            self._scene.addItem(item)
+            self._dot_items.append(item)
 
 
     def openImageFromList(self, item, folder):
@@ -1043,40 +983,18 @@ class PointLabel(QMainWindow):
 
 
     def imageClick(self, event):
-        
-        if self.drag_mode and event.button() == Qt.LeftButton:
-            self._drag_pos = event.globalPos()
-            return  # 拖动时不处理点标注
-        
         if not self.active_label:
             QMessageBox.warning(self, "No Label", "Please select a label first!")
             return
 
-        label_size = self.image_label.size()            # QLabel 实际尺寸
-        pixmap = self.image_label.pixmap()
-        if pixmap is None:
+        orig = getattr(self, "original_pixmap", None)
+        if orig is None:
             return
-        pixmap_size = pixmap.size()                     # 当前 pixmap 的缩放后尺寸
-
-        # 计算 QLabel 中图像的居中偏移（白边）
-        x_offset = max(0, (label_size.width() - pixmap_size.width()) / 2)
-        y_offset = max(0, (label_size.height() - pixmap_size.height()) / 2)
-
-        # 鼠标坐标减去偏移，即为 pixmap 内部坐标
-        x_in_pixmap = event.pos().x() - x_offset
-        y_in_pixmap = event.pos().y() - y_offset
-
-        # 超出图像区域则不处理
-        if x_in_pixmap < 0 or y_in_pixmap < 0 or \
-        x_in_pixmap >= pixmap_size.width() or y_in_pixmap >= pixmap_size.height():
+        scene_pos = self.imageView.mapToScene(event.pos())
+        x, y = int(scene_pos.x()), int(scene_pos.y())
+        if not (0 <= x < orig.width() and 0 <= y < orig.height()):
             print("Click out of image bounds")
             return
-
-        # 缩放后的坐标 → 原图坐标
-        scale_x = pixmap_size.width() / self.original_pixmap.width()
-        scale_y = pixmap_size.height() / self.original_pixmap.height()
-        x = int(x_in_pixmap / scale_x)
-        y = int(y_in_pixmap / scale_y)
 
         # 判断是否点击已存在点
         for i, data in enumerate(self.click_data):
@@ -1757,10 +1675,11 @@ class PointLabel(QMainWindow):
         except Exception:
             pass
 
-        # Hijack mouse events on image_label via eventFilter
+        # eventFilter already on imageView; flag enables repair routing
         self._in_repair_mode = True
         self._repair_sam_submode = 'live'
-        self.image_label.installEventFilter(self)
+        for item in self._dot_items:
+            item.setVisible(False)
         self._repair_pending_selection = None  # ('rect'|'lasso', [(x,y), ...])
         self._repair_drawing = False
         self._build_repair_pixmap()
@@ -1770,10 +1689,8 @@ class PointLabel(QMainWindow):
         if not getattr(self, "_in_repair_mode", False):
             return
         self._in_repair_mode = False
-        try:
-            self.image_label.removeEventFilter(self)
-        except Exception:
-            pass
+        for item in self._dot_items:
+            item.setVisible(True)
         self._repair_session = None
         self._repair_pending_selection = None
         self._repair_drawing = False
@@ -1967,22 +1884,15 @@ class PointLabel(QMainWindow):
     # Coordinate transform & rendering
     # ------------------------------------------------------------------
     def _screen_to_image(self, pos):
-        """QLabel-local mouse pos -> original image (int x, int y) or None."""
-        label_size = self.image_label.size()
-        pixmap = self.image_label.pixmap()
-        if pixmap is None or getattr(self, "original_pixmap", None) is None:
+        """Viewport pos -> original image (int x, int y) or None."""
+        orig = getattr(self, "original_pixmap", None)
+        if orig is None:
             return None
-        pixmap_size = pixmap.size()
-        x_off = max(0, (label_size.width() - pixmap_size.width()) / 2)
-        y_off = max(0, (label_size.height() - pixmap_size.height()) / 2)
-        x_in = pos.x() - x_off
-        y_in = pos.y() - y_off
-        if (x_in < 0 or y_in < 0 or
-                x_in >= pixmap_size.width() or y_in >= pixmap_size.height()):
+        sp = self.imageView.mapToScene(pos)
+        x, y = int(sp.x()), int(sp.y())
+        if not (0 <= x < orig.width() and 0 <= y < orig.height()):
             return None
-        sx = pixmap_size.width() / self.original_pixmap.width()
-        sy = pixmap_size.height() / self.original_pixmap.height()
-        return int(x_in / sx), int(y_in / sy)
+        return x, y
 
     def _build_repair_pixmap(self):
         """Render image + working_label overlay + selection + SAM points."""
@@ -2013,15 +1923,10 @@ class PointLabel(QMainWindow):
         h, w, _ = rgb.shape
         qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
         self.original_pixmap = QPixmap.fromImage(qimg)
-        scaled = self.original_pixmap.scaled(
-            self.original_pixmap.size() * self.scale_factor,
-            Qt.KeepAspectRatio, Qt.SmoothTransformation,
-        )
-        # Overlay: pending selection / committed selection outline / SAM points
-        painter = QPainter(scaled)
+        pix = self.original_pixmap.copy()
+        # Overlay at original resolution — view transform handles zoom
+        painter = QPainter(pix)
         try:
-            sf = self.scale_factor
-            # Pending (drawing in-progress)
             pend = getattr(self, "_repair_pending_selection", None)
             if pend is not None:
                 kind, pts = pend
@@ -2029,13 +1934,13 @@ class PointLabel(QMainWindow):
                 painter.setPen(pen); painter.setBrush(Qt.NoBrush)
                 if kind == 'rect' and len(pts) == 2:
                     from PyQt5.QtCore import QRect
-                    p1 = QPoint(int(pts[0][0]*sf), int(pts[0][1]*sf))
-                    p2 = QPoint(int(pts[1][0]*sf), int(pts[1][1]*sf))
+                    p1 = QPoint(pts[0][0], pts[0][1])
+                    p2 = QPoint(pts[1][0], pts[1][1])
                     painter.drawRect(QRect(p1, p2).normalized())
                 elif kind == 'lasso' and len(pts) >= 2:
-                    qpts = [QPoint(int(x*sf), int(y*sf)) for (x, y) in pts]
-                    for i in range(len(qpts)-1):
-                        painter.drawLine(qpts[i], qpts[i+1])
+                    qpts = [QPoint(x, y) for (x, y) in pts]
+                    for i in range(len(qpts) - 1):
+                        painter.drawLine(qpts[i], qpts[i + 1])
             elif s.has_selection():
                 pen = QPen(QColor(255, 220, 0)); pen.setWidth(2); pen.setStyle(Qt.DashLine)
                 painter.setPen(pen); painter.setBrush(Qt.NoBrush)
@@ -2044,48 +1949,39 @@ class PointLabel(QMainWindow):
                     mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
                 )
                 for cnt in contours:
-                    qpts = [
-                        QPoint(int(p[0][0]*sf), int(p[0][1]*sf)) for p in cnt
-                    ]
+                    qpts = [QPoint(p[0][0], p[0][1]) for p in cnt]
                     if len(qpts) < 2:
                         continue
                     for i in range(len(qpts)):
-                        painter.drawLine(qpts[i], qpts[(i+1) % len(qpts)])
-            # SAM tmp points — branch on Live vs Batch mode
+                        painter.drawLine(qpts[i], qpts[(i + 1) % len(qpts)])
             if getattr(self, '_repair_sam_submode', 'live') == 'batch':
-                # Batch: scatter points coloured by label
                 _white = QColor(255, 255, 255)
-                for (sx, sy, slid) in getattr(s, 'scatter_points', []):
-                    cx, cy = int(sx * sf), int(sy * sf)
+                for (bx, by, slid) in getattr(s, 'scatter_points', []):
                     sc = self._label_id_to_color(slid)
                     painter.setBrush(sc)
                     painter.setPen(QPen(_white, 1))
-                    painter.drawEllipse(QPoint(cx, cy), 6, 6)
+                    painter.drawEllipse(QPoint(bx, by), 6, 6)
             else:
-                # Live: 正样本: 当前标签色实心圆; 负样本: 红色空心 + ✕
                 _pos_color = self.labels.get(
                     getattr(self, "active_label", None), QColor(0, 255, 0)
                 )
                 _neg_color = QColor(255, 0, 0)
                 _sam_labels = getattr(s, "sam_labels", [1] * len(s.sam_points))
                 for (x, y), lab in zip(s.sam_points, _sam_labels):
-                    cx, cy = int(x * sf), int(y * sf)
                     if lab:
                         painter.setBrush(_pos_color)
                         painter.setPen(QPen(_pos_color.darker(150), 2))
-                        painter.drawEllipse(QPoint(cx, cy), 5, 5)
+                        painter.drawEllipse(QPoint(x, y), 5, 5)
                     else:
                         painter.setBrush(Qt.NoBrush)
                         painter.setPen(QPen(_neg_color, 2))
-                        painter.drawEllipse(QPoint(cx, cy), 5, 5)
-                        painter.drawLine(cx - 4, cy - 4, cx + 4, cy + 4)
-                        painter.drawLine(cx - 4, cy + 4, cx + 4, cy - 4)
+                        painter.drawEllipse(QPoint(x, y), 5, 5)
+                        painter.drawLine(x - 4, y - 4, x + 4, y + 4)
+                        painter.drawLine(x - 4, y + 4, x + 4, y - 4)
         finally:
             painter.end()
-        self.image_label.setPixmap(scaled)
+        self._pixmap_item.setPixmap(pix)
 
-    # ------------------------------------------------------------------
-    # Mouse handlers (called from eventFilter)
     # ------------------------------------------------------------------
     def _repair_mouse_press(self, event):
         # SAM-assisted 修复模式下，右键 = 负样本点；其他工具仍只接受左键

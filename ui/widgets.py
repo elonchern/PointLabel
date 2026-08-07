@@ -1,5 +1,5 @@
 # scatterlabel/ui/widgets.py
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QGraphicsView, QGraphicsScene
 from PyQt5.QtGui import QFont, QColor, QVector3D
 from PyQt5.QtCore import Qt, QPoint, QPropertyAnimation, QTimer, QFile
 from PyQt5.QtWidgets import QGraphicsDropShadowEffect, QApplication
@@ -244,3 +244,13 @@ class ToolTip(QFrame):
     def hideEvent(self, e):
         self.timer.stop()
         super().hideEvent(e)
+
+class _ImageView(QGraphicsView):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        _scene = QGraphicsScene(self)
+        self.setScene(_scene)
+        self.setDragMode(QGraphicsView.NoDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setStyleSheet("background-color: white;")
