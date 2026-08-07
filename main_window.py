@@ -941,13 +941,13 @@ class ScatterLabel(QMainWindow):
 #         self._populateAnnotationFiles()
 
 
-#     def loadAnnotations(self):
-#         load_path, _ = QFileDialog.getOpenFileName(self, "Load Annotations", "", "JSON Files (*.json)")
-#         if load_path:
-#             with open(load_path, 'r') as f:
-#                 self.click_data = json.load(f)
-#             self.updateImageWithPoints(self.current_file)
-#             QMessageBox.information(self, "Loaded", f"Loaded annotations from {load_path}")
+    def loadAnnotations(self):
+        load_path, _ = QFileDialog.getOpenFileName(self, "Load Annotations", "", "JSON Files (*.json)")
+        if load_path:
+            with open(load_path, 'r') as f:
+                self.click_data = json.load(f)
+            self.updateImageWithPoints(self.current_file)
+            QMessageBox.information(self, "Loaded", f"Loaded annotations from {load_path}")
 
     def _populateAnnotationFiles(self):
         # v2.0.0: Annotation Files dock 已被 Visible Files dock 替换。
