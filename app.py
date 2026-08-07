@@ -4,7 +4,7 @@ import os
 import sys
 from PyQt5.QtWidgets import QApplication
 from .core.config import ParameterConfig, LabelConfig
-from .main_window import ScatterLabel
+from .main_window import PointLabel
 
 def _resolve_path(p: str) -> str:
     """把相对路径转成基于包目录的绝对路径，避免 cwd 影响。"""
@@ -30,7 +30,7 @@ def parse_config(parameter_config: str, label_config: str) -> ParameterConfig:
 def main(parameter_config: str, label_config: str):
     config = parse_config(parameter_config, label_config)
     app = QApplication(sys.argv)
-    win = ScatterLabel(config)
+    win = PointLabel(config)
     win.show()
     sys.exit(app.exec_())
 

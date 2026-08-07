@@ -4,6 +4,16 @@
 
 ---
 
+## What's New in v3.0.0
+
+- **Multi-frame 2D/3D Segment.** Both `2D Segment` and `LiDAR Segment` buttons now offer a *Single / Multi* mode dialog. Multi mode processes all subsequent frames in the sequence: each anchor frame generates a mask, SAM 2 propagates it to the next N frames, then the loop advances. A progress dialog shows `[done/total]` and supports cancellation.
+- **SAM 2 Temporal Propagation.** `services/temporal_propagator.py` wraps SAM 2 video-mode inference to propagate the anchor mask forward across frames. `sam2/` is integrated as a git submodule.
+- **SAM Batch Repair Mode.** In Repair Mask, a new *Batch* sub-mode lets you scatter multiple label-coloured seed points across a frame and run SAM in one shot with `Apply`, rather than one-at-a-time live inference.
+- **QGraphicsView Image Viewer.** The image panel (`imageFrame` + `image_label`) is replaced by `_ImageView(QGraphicsView)`. Zoom is instant (`setTransform` — no pixmap rescaling), drag uses built-in `ScrollHandDrag`, annotation dots are `QGraphicsEllipseItem`, and click coordinates use `mapToScene()` instead of 20 lines of manual offset math.
+- **GroundingDINO removed.** The `GroundingDINO/` vendored package and `services/auto_annotator.py` have been deleted; the *Auto Annotate* button is disabled.
+- **UI cleanup.** *Open File* button and menu item removed; *Load Annotations* menu item removed. Use *Open Dir* to load a sequence.
+- **Class rename**: `ScatterLabel` → `PointLabel` throughout.
+
 ## What's New in v2.0.0
 
 - **Generative 2D Segmentation replaces click-SAM as the main tool.** A single click on `2D Segment` sends the frame + a strict prompt to `gpt-image-1.5` and returns a full-frame color-coded semantic mask. Manual labeling collapses to *fixing what the model got wrong* via the v1.1 repair toolbar (SAM is now a **local corrector**, not a primary annotator).
@@ -61,7 +71,6 @@ ScatterLabel/
 │   ├── config.py           # ParameterConfig, LabelConfig (YAML loaders)
 │   └── geometry.py         # Calibration reading, frustum filtering, projection
 ├── services/
-│   ├── auto_annotator.py   # Grounding DINO auto scatter-point annotation
 │   ├── image_seg.py        # SAMWrapper — SAM inference (used for repair)
 │   ├── mask_generator.py   # v2.0.0 — generative 2D backend + presence filter + prompt
 │   ├── gen_semantic.py     # v2.0.0 — wraps MaskGenerator, DWVF merge, visible_subdir
@@ -297,8 +306,8 @@ labels:
 
 ```bash
 conda activate ScatterLabel
-cd /path/to/ScatterLabel
-python -m ScatterLabel.app
+cd /home/admin625/Project
+python -m PointLabel.app
 ```
 
 ### Annotation Workflow (v2.0.0)
@@ -313,7 +322,7 @@ The recommended flow is *generate → repair → lift*:
 6. **Auto Annotate** *(optional)* — Use Grounding DINO for scatter-point seeds on frames where the generative model needs a hint.
 7. **Propagate with Optical Flow** *(optional)* — `Tools → Optical Flow` propagates scatter points to neighboring frames via GMFlow.
 8. **Inspect Debug Artifacts** *(v2.0.0)* — Use the Visible Files dock to browse `depth_rainbow.png`, `depth_overlay.png`, individual mask groups, and the merged visualization.
-9. **Save / Load Annotations** — `File → Save / Load Annotations`.
+9. **Save Annotations** — `File → Save Annotations`.
 
 > **Migration from v1.x**: the old one-shot `LiDAR Segment` is now two buttons. If you still want click-SAM as the primary segmenter (v1.x behavior), disable the generative backend or fall back to `git checkout v1.1.0`.
 

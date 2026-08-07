@@ -34,7 +34,7 @@ class ParameterConfig:
     # 文件键：出现时按“文件”校验
     FILE_KEYS = {
         "sam_checkpoint", "gmflow_checkpoint", "parameter_config", "label_config", "calib",
-        "gdino_config", "gdino_checkpoint"
+        "gdino_config", "gdino_checkpoint", "sam2_checkpoint"
     }
 
     # 整数键（出现时转 int 并做基本合理性检查）

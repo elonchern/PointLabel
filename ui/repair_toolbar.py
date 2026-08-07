@@ -18,6 +18,8 @@ from PyQt5.QtGui import QIcon
 class RepairToolbar(QDockWidget):
     selectToolChanged = pyqtSignal(str)   # 'lasso' | 'rect'
     repairToolChanged = pyqtSignal(str)   # 'clear' | 'assign' | 'sam'
+    samSubModeChanged = pyqtSignal(str)   # 'live' | 'batch'
+    applyRequested = pyqtSignal()
     commitRequested = pyqtSignal()
     rollbackRequested = pyqtSignal()
     exitRequested = pyqtSignal()
@@ -170,6 +172,13 @@ class RepairToolbar(QDockWidget):
             'meta.png',
             'SAM-assisted refine: click positive points inside selection',
         )
+        # Live/Batch sub-mode toggle — sits right of btnSam, not in _repGroup
+        self.btnSamBatch = QToolButton()
+        self.btnSamBatch.setCheckable(True)
+        self.btnSamBatch.setText('○')
+        self.btnSamBatch.setToolTip('Batch mode: place scatter points, then Apply')
+        self.btnSamBatch.setAutoRaise(True)
+        self.btnSamBatch.setFixedSize(QSize(20, 32))
         self._repGroup = QButtonGroup(self)
         self._repGroup.setExclusive(True)
         self._repGroup.addButton(self.btnClear)
@@ -184,14 +193,32 @@ class RepairToolbar(QDockWidget):
         self.btnSam.toggled.connect(
             lambda on: on and self.repairToolChanged.emit('sam')
         )
+        self.btnSam.toggled.connect(self._updateApplyState)
+        # clicked fires only on user interaction; toggled also fires on programmatic setChecked
+        self.btnSamBatch.clicked.connect(
+            lambda on: self.samSubModeChanged.emit('batch' if on else 'live')
+        )
+        self.btnSamBatch.clicked.connect(
+            lambda on: self.btnSamBatch.setText('●' if on else '○')
+        )
+        self.btnSamBatch.toggled.connect(self._updateApplyState)
         h.addWidget(self.btnClear)
         h.addWidget(self.btnAssign)
         h.addWidget(self.btnSam)
+        h.addWidget(self.btnSamBatch)
+        h.addWidget(self._sep())
+        # Apply button (batch SAM execute) — disabled until batch mode active
+        self.btnApply = self._mkActionBtn(
+            'commit.png', '▶', 'Apply SAM to scatter points (Batch mode)'
+        )
+        self.btnApply.setEnabled(False)
+        self.btnApply.clicked.connect(self.applyRequested.emit)
+        h.addWidget(self.btnApply)
         h.addWidget(self._sep())
 
         # ----- Commit / Rollback / Exit -----
         self.btnCommit = self._mkActionBtn(
-            'commit.png', 'Commit', 'Save edits to .npy (backup as .npy.bak)'
+            'Save.png', 'Save', 'Save edits to .npy (backup as .npy.bak)'
         )
         self.btnCommit.clicked.connect(self.commitRequested.emit)
         self.btnRollback = self._mkActionBtn(
@@ -227,6 +254,10 @@ class RepairToolbar(QDockWidget):
             return 'sam'
         return ''
 
+    def _updateApplyState(self):
+        enabled = self.btnSam.isChecked() and self.btnSamBatch.isChecked()
+        self.btnApply.setEnabled(enabled)
+
     def clearChecks(self):
         self._selGroup.setExclusive(False)
         self._repGroup.setExclusive(False)
@@ -235,6 +266,11 @@ class RepairToolbar(QDockWidget):
             b.setChecked(False)
         self._selGroup.setExclusive(True)
         self._repGroup.setExclusive(True)
+        self.btnSamBatch.blockSignals(True)
+        self.btnSamBatch.setChecked(False)
+        self.btnSamBatch.setText('○')
+        self.btnSamBatch.blockSignals(False)
+        self._updateApplyState()
 
     def _uncheck_group(self, group):
         # QButtonGroup with exclusive=True refuses programmatic uncheck;

@@ -620,6 +620,54 @@ class DatasetIndex:
             raise FileNotFoundError(f"数据库记录的 gen_dir 不存在：{out_abs}")
         return str(out_abs)
 
+    def list_frames_after(self, image_path: str, n: int) -> list:
+        """Return paths of the next *n* frames after *image_path* in the same camera dir.
+
+        Frames are matched by file extension and sorted by stem (zero-padded names
+        like 000000.png sort lexicographically == numerically).
+        """
+        img_abs = Path(image_path).resolve()
+        folder  = img_abs.parent
+        ext     = img_abs.suffix.lower()
+        all_frames = sorted(
+            p for p in folder.iterdir()
+            if p.is_file() and p.suffix.lower() == ext
+        )
+        stems = [p.stem for p in all_frames]
+        try:
+            idx = stems.index(img_abs.stem)
+        except ValueError:
+            return []
+        return [str(p) for p in all_frames[idx + 1: idx + 1 + n]]
+
+
+    def list_all_frames_after(self, image_path: str) -> list:
+        """Return all frames in the same camera dir after *image_path*, sorted."""
+        img_abs = Path(image_path).resolve()
+        folder  = img_abs.parent
+        ext     = img_abs.suffix.lower()
+        all_frames = sorted(
+            p for p in folder.iterdir()
+            if p.is_file() and p.suffix.lower() == ext
+        )
+        stems = [p.stem for p in all_frames]
+        try:
+            idx = stems.index(img_abs.stem)
+        except ValueError:
+            return []
+        return [str(p) for p in all_frames[idx + 1:]]
+
+    def list_frames_with_seg2d_raw_after(self, image_path: str) -> list:
+        """Return frames after *image_path* that have a seg2d_raw DB entry."""
+        result = []
+        for frame in self.list_all_frames_after(image_path):
+            try:
+                self.resolve_seg2d_raw(frame)
+                result.append(frame)
+            except FileNotFoundError:
+                pass
+        return result
+
     # 预留：未来可通过 self.current_file 取更多路径信息
     def get_path_info(self, image_path: str):
         raise NotImplementedError("TODO: 扩展 path 查询接口")
