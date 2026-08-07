@@ -36,6 +36,8 @@ class RepairSession:
         self.sam_points = []        # list[(x, y)]
         self.sam_labels = []        # list[int], 1=positive, 0=negative
         self.sam_baseline = None    # snapshot of working_label before SAM session
+        # Batch SAM scatter points: (x, y, label_id) — in-memory only
+        self.scatter_points = []
 
     # ------------------------------------------------------------------
     def set_selection(self, mask):
@@ -92,6 +94,39 @@ class RepairSession:
         self.sam_points = []
         self.sam_labels = []
 
+    # ------- Batch SAM scatter -------
+    def has_scatter_points(self) -> bool:
+        return bool(self.scatter_points)
+
+    def clear_scatter_points(self):
+        self.scatter_points = []
+        if self.sam_baseline is not None:
+            self.working_label = self.sam_baseline.copy()
+
+    def apply_sam_batch(self, sam_wrapper) -> None:
+        """Run SAM once per label; other labels' points act as negatives."""
+        from collections import defaultdict
+        if not self.scatter_points:
+            return
+        if self.sam_baseline is None:
+            self.sam_baseline = self.working_label.copy()
+        result = self.sam_baseline.copy()
+        by_label = defaultdict(list)
+        for x, y, lid in self.scatter_points:
+            by_label[lid].append((int(x), int(y)))
+        sel = (
+            self.selection_mask
+            if self.selection_mask is not None
+            else np.ones((self.H, self.W), dtype=bool)
+        )
+        # ascending order so larger label_id overwrites on overlap
+        for lid in sorted(by_label):
+            pos = by_label[lid]
+            neg = [p for other, pts in by_label.items() if other != lid for p in pts]
+            mask = sam_wrapper.predict_with_points(pos + neg, [1]*len(pos) + [0]*len(neg))
+            result[mask.astype(bool) & sel] = int(lid)
+        self.working_label = result
+
     # ------------------------------------------------------------------
     def rollback(self):
         self.working_label = self.original_label.copy()
@@ -99,6 +134,7 @@ class RepairSession:
         self.sam_points = []
         self.sam_labels = []
         self.sam_baseline = None
+        self.scatter_points = []
 
     def commit(self) -> str:
         bak = self.raw_npy_path + ".bak"
@@ -111,4 +147,5 @@ class RepairSession:
         self.sam_points = []
         self.sam_labels = []
         self.sam_baseline = None
+        self.scatter_points = []
         return self.raw_npy_path

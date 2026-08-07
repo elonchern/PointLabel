@@ -1481,6 +1481,8 @@ class ScatterLabel(QMainWindow):
             self._repair_toolbar.exitRequested.connect(self.exitRepairMode)
             self._repair_toolbar.repairToolChanged.connect(self._onRepairToolChanged)
             self._repair_toolbar.selectToolChanged.connect(self._onRepairToolChanged)
+            self._repair_toolbar.samSubModeChanged.connect(self._onSamSubModeChanged)
+            self._repair_toolbar.applyRequested.connect(self._repair_apply_batch)
             self._repair_toolbar.visibilityChanged.connect(
                 lambda vis: (
                     self._repairToolbarAction.blockSignals(True),
@@ -1501,6 +1503,7 @@ class ScatterLabel(QMainWindow):
 
         # Hijack mouse events on image_label via eventFilter
         self._in_repair_mode = True
+        self._repair_sam_submode = 'live'
         self.image_label.installEventFilter(self)
         self._repair_pending_selection = None  # ('rect'|'lasso', [(x,y), ...])
         self._repair_drawing = False
@@ -1548,6 +1551,8 @@ class ScatterLabel(QMainWindow):
         s = getattr(self, "_repair_session", None)
         if s is not None:
             s.end_sam_session()
+            s.clear_scatter_points()
+        self._repair_sam_submode = 'live'
         tb = getattr(self, "_repair_toolbar", None)
         if tb is None:
             return
@@ -1580,12 +1585,51 @@ class ScatterLabel(QMainWindow):
             QApplication.processEvents()
             self._repair_sam = SAMWrapper(self.config.sam_checkpoint)
 
+    def _onSamSubModeChanged(self, mode: str):
+        self._repair_sam_submode = mode
+        s = getattr(self, "_repair_session", None)
+        if s is None:
+            return
+        if mode == 'live':
+            s.clear_scatter_points()
+        else:  # batch
+            s.end_sam_session()
+            s.begin_sam_session()  # pre-capture baseline for re-entrant Apply
+        self._build_repair_pixmap()
+
+    def _repair_apply_batch(self):
+        s = getattr(self, "_repair_session", None)
+        if s is None or not s.has_scatter_points():
+            self.statusBar().showMessage("No scatter points to apply.", 3000)
+            return
+        if not s.has_selection():
+            self.statusBar().showMessage("Draw a selection first.", 3000)
+            return
+        try:
+            self._ensure_repair_sam()
+            self._repair_sam.set_image_cached(s.image_bgr, s.image_path)
+            n = len(s.scatter_points)
+            self.statusBar().showMessage(f"Running batch SAM on {n} scatter points…")
+            QApplication.processEvents()
+            s.apply_sam_batch(self._repair_sam)
+            self._build_repair_pixmap()
+            self.statusBar().showMessage(f"Batch SAM applied ({n} points).", 5000)
+        except Exception as e:
+            self.statusBar().showMessage(f"Batch SAM error: {e}", 5000)
+
     def _current_label_id(self):
         name = getattr(self, "active_label", None)
         if not name:
             return None
         m = getattr(self, "_label_name_to_id", None) or {}
         return m.get(name)
+
+    def _label_id_to_color(self, label_id: int) -> 'QColor':
+        cmap = getattr(self, "_label_colormap", None)
+        if cmap is not None and 0 <= label_id < len(cmap):
+            r, g, b = int(cmap[label_id][0]), int(cmap[label_id][1]), int(cmap[label_id][2])
+            return QColor(r, g, b)
+        return QColor(128, 128, 128)
 
     def _repairCommit(self):
         s = getattr(self, "_repair_session", None)
@@ -1743,24 +1787,35 @@ class ScatterLabel(QMainWindow):
                         continue
                     for i in range(len(qpts)):
                         painter.drawLine(qpts[i], qpts[(i+1) % len(qpts)])
-            # SAM tmp points —— 正样本: 当前标签色实心圆; 负样本: 红色空心 + ✕
-            _pos_color = self.labels.get(
-                getattr(self, "active_label", None), QColor(0, 255, 0)
-            )
-            _neg_color = QColor(255, 0, 0)
-            _sam_labels = getattr(s, "sam_labels", [1] * len(s.sam_points))
-            for (x, y), lab in zip(s.sam_points, _sam_labels):
-                cx, cy = int(x * sf), int(y * sf)
-                if lab:
-                    painter.setBrush(_pos_color)
-                    painter.setPen(QPen(_pos_color.darker(150), 2))
-                    painter.drawEllipse(QPoint(cx, cy), 5, 5)
-                else:
-                    painter.setBrush(Qt.NoBrush)
-                    painter.setPen(QPen(_neg_color, 2))
-                    painter.drawEllipse(QPoint(cx, cy), 5, 5)
-                    painter.drawLine(cx - 4, cy - 4, cx + 4, cy + 4)
-                    painter.drawLine(cx - 4, cy + 4, cx + 4, cy - 4)
+            # SAM tmp points — branch on Live vs Batch mode
+            if getattr(self, '_repair_sam_submode', 'live') == 'batch':
+                # Batch: scatter points coloured by label
+                _white = QColor(255, 255, 255)
+                for (sx, sy, slid) in getattr(s, 'scatter_points', []):
+                    cx, cy = int(sx * sf), int(sy * sf)
+                    sc = self._label_id_to_color(slid)
+                    painter.setBrush(sc)
+                    painter.setPen(QPen(_white, 1))
+                    painter.drawEllipse(QPoint(cx, cy), 6, 6)
+            else:
+                # Live: 正样本: 当前标签色实心圆; 负样本: 红色空心 + ✕
+                _pos_color = self.labels.get(
+                    getattr(self, "active_label", None), QColor(0, 255, 0)
+                )
+                _neg_color = QColor(255, 0, 0)
+                _sam_labels = getattr(s, "sam_labels", [1] * len(s.sam_points))
+                for (x, y), lab in zip(s.sam_points, _sam_labels):
+                    cx, cy = int(x * sf), int(y * sf)
+                    if lab:
+                        painter.setBrush(_pos_color)
+                        painter.setPen(QPen(_pos_color.darker(150), 2))
+                        painter.drawEllipse(QPoint(cx, cy), 5, 5)
+                    else:
+                        painter.setBrush(Qt.NoBrush)
+                        painter.setPen(QPen(_neg_color, 2))
+                        painter.drawEllipse(QPoint(cx, cy), 5, 5)
+                        painter.drawLine(cx - 4, cy - 4, cx + 4, cy + 4)
+                        painter.drawLine(cx - 4, cy + 4, cx + 4, cy - 4)
         finally:
             painter.end()
         self.image_label.setPixmap(scaled)
@@ -1817,6 +1872,23 @@ class ScatterLabel(QMainWindow):
                 self.statusBar().showMessage("Select a label first.", 3000); return
             if not s.has_selection():
                 self.statusBar().showMessage("Draw a selection first.", 3000); return
+
+            if getattr(self, '_repair_sam_submode', 'live') == 'batch':
+                # Batch mode: accumulate scatter points, no immediate SAM call
+                hit_idx = -1
+                hit_r2 = 8 * 8
+                for i, (px, py, _) in enumerate(s.scatter_points):
+                    if (px - x) * (px - x) + (py - y) * (py - y) <= hit_r2:
+                        hit_idx = i
+                        break
+                if hit_idx >= 0:
+                    s.scatter_points.pop(hit_idx)
+                else:
+                    s.scatter_points.append((int(x), int(y), int(lid)))
+                self._build_repair_pixmap()
+                return
+
+            # Live mode: original real-time SAM logic
             try:
                 self._ensure_repair_sam()
                 if s.sam_baseline is None:
