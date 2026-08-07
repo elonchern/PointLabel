@@ -275,8 +275,12 @@ class PointLabel(QMainWindow):
         self.scale_factor = 1.0  # 初始缩放比例
         self.drag_mode = False
         self._drag_pos = None
+        self._zoom_smooth_timer = QTimer(self)
+        self._zoom_smooth_timer.setSingleShot(True)
+        self._zoom_smooth_timer.setInterval(200)
         
         self.initUI()
+        self._zoom_smooth_timer.timeout.connect(self._zoom_apply_smooth)
         self.setMouseTracking(True)
         self.image_label.setMouseTracking(True)
         self.imageFrame.setMouseTracking(True)
@@ -554,6 +558,7 @@ class PointLabel(QMainWindow):
         self.zoom_slider.setRange(1, 300)  # 缩放范围从 1% 到 300%
         self.zoom_slider.setValue(100)     # 默认100%比例
         self.zoom_slider.valueChanged.connect(self.zoomImage)
+        self.zoom_slider.sliderReleased.connect(self._zoom_apply_smooth)
         centerLayout.addWidget(self.zoom_slider)       
         
 
@@ -701,24 +706,47 @@ class PointLabel(QMainWindow):
         if self.drag_mode and self._drag_pos:
             delta = event.globalPos() - self._drag_pos
             self._drag_pos = event.globalPos()
-            self.imageFrame.horizontalScrollBar().setValue(
-                self.imageFrame.horizontalScrollBar().value() - delta.x())
-            self.imageFrame.verticalScrollBar().setValue(
-                self.imageFrame.verticalScrollBar().value() - delta.y())
+            hbar = self.imageFrame.horizontalScrollBar()
+            vbar = self.imageFrame.verticalScrollBar()
+            # block hbar to avoid double repaint; vbar.setValue triggers single repaint
+            hbar.blockSignals(True)
+            hbar.setValue(hbar.value() - delta.x())
+            hbar.blockSignals(False)
+            vbar.setValue(vbar.value() - delta.y())
 
     def mouseReleaseEvent(self, event):
         self._drag_pos = None
 
     def zoomImage(self, value):
-        if self.image_label.pixmap():
+        if self.image_label.pixmap() and self.current_file:
             self.scale_factor = value / 100.0
-            original_pixmap = QPixmap(self.current_file)
-            scaled_pixmap = original_pixmap.scaled(
-                original_pixmap.size() * self.scale_factor,
-                Qt.KeepAspectRatio,
-                Qt.SmoothTransformation
-            )
-            self.image_label.setPixmap(scaled_pixmap)
+            self._zoom_apply_fast()
+            self._zoom_smooth_timer.start()
+
+    def _zoom_apply_fast(self):
+        base = getattr(self, "original_pixmap", None)
+        if base is None:
+            return
+        scaled = base.scaled(base.size() * self.scale_factor,
+                              Qt.KeepAspectRatio, Qt.FastTransformation)
+        painter = QPainter(scaled)
+        for entry in self.click_data:
+            x, y = entry["pos"]
+            x = int(x * self.scale_factor)
+            y = int(y * self.scale_factor)
+            label = entry["label"]
+            color = self.labels.get(label, QColor("red"))
+            pen = QPen(color)
+            pen.setWidth(2)
+            painter.setPen(pen)
+            painter.setBrush(color)
+            painter.drawEllipse(QPoint(x, y), 7, 7)
+        painter.end()
+        self.image_label.setPixmap(scaled)
+
+    def _zoom_apply_smooth(self):
+        self._zoom_smooth_timer.stop()
+        if self.current_file:
             self.updateImageWithPoints(self.current_file)
 
 
@@ -917,7 +945,7 @@ class PointLabel(QMainWindow):
         return
 
     def updateImageWithPoints(self, filePath):
-        base_pixmap = QPixmap(filePath)
+        base_pixmap = getattr(self, "original_pixmap", None) or QPixmap(filePath)
         scaled_pixmap = base_pixmap.scaled(
             base_pixmap.size() * self.scale_factor,
             Qt.KeepAspectRatio,
