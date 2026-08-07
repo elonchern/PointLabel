@@ -25,7 +25,6 @@ from .services.image_seg import SAMWrapper
 from .services.semantic import SemanticPipeline
 from .services.dataset_index import DatasetIndex
 from .visualization.visualize import point2cam_label, labeled_point2ply
-# from .services import auto_annotator
 from .utlis.check_dir import ensure_dir_exists
 
 class _2DWorker(QThread):
