@@ -129,28 +129,29 @@ class _Multi2DWorker(QThread):
             pipeline   = SemanticPipeline(self.config)
             propagator = TemporalPropagator(self.config)
             processed  = []
-            done_count = 0
             i = 0
             while i < total and not self._cancel:
                 anchor = all_frames[i]
                 fname  = os.path.basename(anchor)
-                self.progress.emit(done_count, total, f"2D Seg: {fname}")
+                self.progress.emit(i, total, f"2D Seg: {fname}")
                 pipeline.run_2d(anchor, ann_index=self.ann_index, save_dir_2d=self.save_dir_2d)
-                done_count += 1
                 processed.append(anchor)
-                self.progress.emit(done_count, total, f"2D done: {fname}")
+                self.progress.emit(i + 1, total, f"2D done: {fname}")
                 batch = all_frames[i + 1: i + 1 + self.n_frames]
                 if batch and not self._cancel:
-                    _dc = done_count
-                    _bn = len(batch)
+                    # _base: index of first batch frame in all_frames — used to
+                    # map SAM2's local frame_idx back to overall progress safely.
+                    _base = i + 1
+                    _bn   = len(batch)
                     propagator.propagate(
                         anchor, batch, self.ann_index, self.save_dir_2d,
-                        progress_callback=lambda d, _t, fp, dc=_dc, bn=_bn: self.progress.emit(
-                            dc + d, total, f"SAM2 {d}/{bn}: {os.path.basename(fp)}"
+                        progress_callback=lambda d, _t, fp, base=_base, bn=_bn: self.progress.emit(
+                            min(base + d, total), total,
+                            f"SAM2 {min(d, bn)}/{bn}: {os.path.basename(fp)}"
                         ),
                     )
-                    done_count += len(batch)
                     processed.extend(batch)
+                i += self.n_frames + 1
             if self._cancel:
                 self.cancelled.emit()
             else:
