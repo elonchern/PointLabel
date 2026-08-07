@@ -1,0 +1,43 @@
+# PointLabel — Python dependencies
+# Python 3.10, CUDA 11.8 required
+#
+# Install PyTorch first (not listed here — must match your CUDA version):
+#   pip install torch==2.5.1+cu118 torchvision==0.20.1+cu118 torchaudio==2.0.2+cu118 \
+#       --extra-index-url https://download.pytorch.org/whl/cu118
+#
+# Then install pydensecrf from source (no PyPI wheel for Python 3.10):
+#   pip install git+https://github.com/lucasb-eyer/pydensecrf.git
+#
+# Then install this file:
+#   pip install "setuptools<70"
+#   pip install -r requirements.txt
+
+# Qt UI
+PyQt5>=5.15.11
+pyqtgraph>=0.14.0
+
+# Computer vision
+opencv-python-headless>=4.8.0   # headless only — opencv-python conflicts with PyQt5
+Pillow>=10.0.0
+scikit-image>=0.22.0
+
+# Deep learning
+# torch / torchvision / torchaudio — install separately (see header above)
+
+# Numerical / scientific
+numpy>=1.24.0,<2.0               # numpy 2.x may break PyTorch; pin below 2.0 if issues arise
+scipy>=1.10.0
+
+# Point cloud / geometry
+plyfile>=1.0.3
+Shapely>=1.8.5
+
+# Data & config
+PyYAML>=6.0
+matplotlib>=3.7.0
+
+# AI backend
+openai>=1.0.0                    # generative 2D segmentation backend
+
+# SAM 2 (submodule — install separately after git submodule update --init):
+#   pip install -e sam2/
