@@ -278,7 +278,7 @@ class PointLabel(QMainWindow):
         
         self.initUI()
         self._dot_items = []
-        self.imageView.installEventFilter(self)
+        self.imageView.viewport().installEventFilter(self)
         self.setMouseTracking(True)
     def initUI(self):
 
@@ -704,7 +704,7 @@ class PointLabel(QMainWindow):
             return super().eventFilter(obj, e)
 
         # Route mouse events on the image view
-        if obj is self.imageView:
+        if obj is self.imageView.viewport():
             et = e.type()
             if getattr(self, "_in_repair_mode", False):
                 if et == QEvent.MouseButtonPress:
