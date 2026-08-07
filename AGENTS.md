@@ -1,6 +1,6 @@
-# ScatterLabel — AI Agent Instructions
+# PointLabel — AI Agent Instructions
 
-ScatterLabel is a semi-automatic 3D point cloud semantic annotation tool built with **PyQt5 + Python 3.10**. It combines SAM (click segmentation), GMFlow (optical flow), and Grounding DINO (open-vocabulary detection) to project 2D masks onto LiDAR point clouds for SemanticKITTI-style datasets.
+PointLabel is a semi-automatic 3D point cloud semantic annotation tool built with **PyQt5 + Python 3.10**. It uses SAM 2 (video propagation + click repair) and a generative image-editing backend to project 2D masks onto LiDAR point clouds for SemanticKITTI-style datasets.
 
 ## Environment Setup
 
@@ -22,7 +22,8 @@ cd GroundingDINO && pip install -e . --no-build-isolation && cd ..
 ## Run
 
 ```bash
-python -m ScatterLabel            # uses config/path_config.yaml by default
+cd /home/admin625/Project
+python -m PointLabel.app          # uses config/path_config.yaml by default
 ```
 
 Edit `config/path_config.yaml` to point dataset and checkpoint paths before first run.
@@ -34,13 +35,12 @@ See [README.md](README.md) for the full directory tree and data flow diagram.
 | Package | Responsibility |
 |---------|---------------|
 | `app.py` | Entry point — config loading & `QApplication` init |
-| `main_window.py` | `ScatterLabel(QMainWindow)` — all UI interaction |
+| `main_window.py` | `PointLabel(QMainWindow)` — all UI interaction |
 | `core/` | `ParameterConfig` / `LabelConfig` (YAML loaders), calibration & frustum geometry |
 | `services/` | Pipeline services: SAM inference, GMFlow propagation, Grounding DINO auto-annotation, 2D→3D semantic pipeline, NAMF label fusion, SQLite annotation index |
 | `CRF/` | `CRFRefiner` (pydensecrf wrapper), depth map utilities, 3D→2D projector |
 | `external/` | Thin adapters for SAM & GMFlow model loading; vendored source under `gmflow/` and `segment_anything/` |
-| `GroundingDINO/` | Vendored Grounding DINO — installed as editable package |
-| `ui/` | `PointCloudWidget`, `ImageSegWidget`, `FlowLayout`, Qt stylesheets |
+| `ui/` | `PointCloudWidget`, `_ImageView` (QGraphicsView image panel), `FlowLayout`, Qt stylesheets |
 | `visualization/` | `point2cam_label`, `labeled_point2ply` (.ply export) |
 | `dialogs/` | `LabelDialog`, `SettingsDialog` |
 | `io/` | File I/O helpers |
@@ -49,8 +49,9 @@ See [README.md](README.md) for the full directory tree and data flow diagram.
 
 ## Key Conventions
 
-- **All imports are relative** — the package root is `ScatterLabel/`. Use `from .module import X`.
+- **All imports are relative** — the package root is `PointLabel/`. Use `from .module import X`.
 - **Background work uses `QThread`** — see `SemanticWorker` in `main_window.py` as the pattern. Emit `finished` / `error` signals; never call Qt UI methods from a worker thread.
+- **Image display uses `_ImageView(QGraphicsView)`** (`ui/widgets.py`). Zoom via `view.setTransform()`, drag via `setDragMode()`, annotation dots as `QGraphicsEllipseItem`. Click coordinates: `view.viewport().installEventFilter(self)` + `view.mapToScene(event.pos())`.
 - **OpenCV**: always use `opencv-python-headless`. Do **not** add `opencv-python` — it conflicts with PyQt5's Qt plugin loader.
 - **Label definitions** live in `config/scatter_label.yaml` (id, name, RGB color). Load them with `LabelConfig.load_yaml_file()`.
 - **Annotation paths** are tracked in an SQLite database via `services/dataset_index.py` (`DatasetIndex`). Do not hard-code scatter-label JSON paths.
@@ -59,7 +60,7 @@ See [README.md](README.md) for the full directory tree and data flow diagram.
 
 ## Common Pitfalls
 
-- `setuptools>=70` **breaks** the GroundingDINO C++ extension build. Pin `setuptools<70`.
-- `pydensecrf` has no PyPI wheel for Python 3.10 — it must be built from source.
-- BERT weights must be present locally at `checkpoint/bert-base-uncased/` before Grounding DINO inference.
+- `pydensecrf` has no PyPI wheel for Python 3.10 — it must be built from source (see README).
 - GMFlow config fields `attn_splits_list`, `corr_radius_list`, `prop_radius_list` in `path_config.yaml` are YAML sequences (lists), not scalars.
+- **eventFilter on `_ImageView`** must be installed on `imageView.viewport()`, not on `imageView` itself — `QGraphicsView` delivers mouse events to its internal viewport child.
+- `sam2/` is a git submodule — run `git submodule update --init` after cloning.
