@@ -7,7 +7,7 @@ from plyfile import PlyData
 from PyQt5.QtWidgets import (
     QMainWindow, QAction, QFileDialog, QVBoxLayout, QWidget, QSplitter,
     QPushButton, QListWidget, QHBoxLayout, QLabel, QScrollArea, QDockWidget,
-    QSlider, QMessageBox, QListWidgetItem, QDialog, QStackedWidget,
+    QSlider, QProgressBar, QMessageBox, QListWidgetItem, QDialog, QStackedWidget,
     QRadioButton, QButtonGroup, QSizePolicy, QApplication, QInputDialog
 )
 from PyQt5.QtCore import Qt, QPoint, QSize, QEvent, QThread, pyqtSignal, QTimer
@@ -99,6 +99,164 @@ class _TemporalWorker(QThread):
             self.finished.emit(results or {})
         except Exception as e:
             self.error.emit(str(e))
+
+
+
+class _Multi2DWorker(QThread):
+    """后台线程：循环执行 (run_2d → SAM2传播) 直到序列末尾。"""
+    progress  = pyqtSignal(int, int, str)   # done, total, message
+    finished  = pyqtSignal(list)            # processed frame paths
+    error     = pyqtSignal(str)
+    cancelled = pyqtSignal()
+
+    def __init__(self, config, current_frame, ann_index, save_dir_2d, n_frames):
+        super().__init__()
+        self.config        = config
+        self.current_frame = current_frame
+        self.ann_index     = ann_index
+        self.save_dir_2d   = save_dir_2d
+        self.n_frames      = n_frames
+        self._cancel       = False
+
+    def request_cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            from .services.temporal_propagator import TemporalPropagator
+            all_frames = [self.current_frame] + self.ann_index.list_all_frames_after(self.current_frame)
+            total      = len(all_frames)
+            pipeline   = SemanticPipeline(self.config)
+            propagator = TemporalPropagator(self.config)
+            processed  = []
+            done_count = 0
+            i = 0
+            while i < total and not self._cancel:
+                anchor = all_frames[i]
+                fname  = os.path.basename(anchor)
+                self.progress.emit(done_count, total, f"2D Seg: {fname}")
+                pipeline.run_2d(anchor, ann_index=self.ann_index, save_dir_2d=self.save_dir_2d)
+                done_count += 1
+                processed.append(anchor)
+                self.progress.emit(done_count, total, f"2D done: {fname}")
+                batch = all_frames[i + 1: i + 1 + self.n_frames]
+                if batch and not self._cancel:
+                    _dc = done_count
+                    _bn = len(batch)
+                    propagator.propagate(
+                        anchor, batch, self.ann_index, self.save_dir_2d,
+                        progress_callback=lambda d, _t, fp, dc=_dc, bn=_bn: self.progress.emit(
+                            dc + d, total, f"SAM2 {d}/{bn}: {os.path.basename(fp)}"
+                        ),
+                    )
+                    done_count += len(batch)
+                    processed.extend(batch)
+            if self._cancel:
+                self.cancelled.emit()
+            else:
+                self.progress.emit(total, total, "Done")
+                self.finished.emit(processed)
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class _Multi3DWorker(QThread):
+    """后台线程：对所有有 seg2d_raw 的帧批量执行 run_3d。"""
+    progress  = pyqtSignal(int, int, str)
+    finished  = pyqtSignal(list)
+    error     = pyqtSignal(str)
+    cancelled = pyqtSignal()
+
+    def __init__(self, config, current_frame, ann_index):
+        super().__init__()
+        self.config        = config
+        self.current_frame = current_frame
+        self.ann_index     = ann_index
+        self._cancel       = False
+
+    def request_cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            frames    = [self.current_frame] + self.ann_index.list_frames_with_seg2d_raw_after(self.current_frame)
+            total     = len(frames)
+            pipeline  = SemanticPipeline(self.config)
+            processed = []
+            for i, frame in enumerate(frames):
+                if self._cancel:
+                    break
+                fname = os.path.basename(frame)
+                self.progress.emit(i, total, f"3D Seg: {fname}")
+                pipeline.run_3d(frame, ann_index=self.ann_index)
+                processed.append(frame)
+                self.progress.emit(i + 1, total, f"3D done: {fname}")
+            if self._cancel:
+                self.cancelled.emit()
+            else:
+                self.progress.emit(total, total, "Done")
+                self.finished.emit(processed)
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class _MultiProgressDialog(QDialog):
+    """多帧处理进度对话框，连接 _Multi*Worker 的信号。"""
+
+    def __init__(self, worker, title, parent=None):
+        super().__init__(parent)
+        self._worker  = worker
+        self._result  = []
+        self._errored = False
+        self.setWindowTitle(title)
+        self.setMinimumWidth(440)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
+        layout = QVBoxLayout(self)
+        self._label = QLabel("Initializing…")
+        self._label.setWordWrap(True)
+        self._bar   = QProgressBar()
+        self._bar.setRange(0, 100)
+        self._bar.setValue(0)
+        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn.clicked.connect(self._on_cancel)
+        layout.addWidget(self._label)
+        layout.addWidget(self._bar)
+        layout.addWidget(self._cancel_btn)
+
+        worker.progress.connect(self._on_progress)
+        worker.finished.connect(self._on_worker_finished)
+        worker.error.connect(self._on_worker_error)
+        worker.cancelled.connect(self._on_worker_cancelled)
+
+    def _on_cancel(self):
+        self._worker.request_cancel()
+        self._cancel_btn.setEnabled(False)
+        self._label.setText("Cancelling… (waiting for current operation to finish)")
+
+    def _on_progress(self, done, total, msg):
+        pct = int(done * 100 / total) if total > 0 else 0
+        self._bar.setValue(pct)
+        self._label.setText(f"[{done}/{total}] {msg}")
+        p = self.parent()
+        if p and hasattr(p, 'statusBar'):
+            p.statusBar().showMessage(f"[{done}/{total}] {msg}")
+
+    def _on_worker_finished(self, processed):
+        self._result = processed
+        self._bar.setValue(100)
+        self.accept()
+
+    def _on_worker_error(self, msg):
+        self._errored = True
+        self.reject()
+        QMessageBox.critical(self.parent(), "Error", msg)
+
+    def _on_worker_cancelled(self):
+        self.reject()
+
+    def get_result(self):
+        return self._result
 
 
 class PointLabel(QMainWindow):
@@ -1104,6 +1262,32 @@ class PointLabel(QMainWindow):
 #             "You can now review, add, or remove points manually."
 #         )
 
+    def _ask_frame_mode(self, title: str):
+        """Show a dialog asking Single / Multi Frame. Returns 'single', 'multi', or None (cancel)."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumWidth(320)
+        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel("Select processing mode:"))
+        rb_single = QRadioButton("Single Frame  (current frame only)")
+        rb_multi  = QRadioButton("Multi Frame   (current frame → end of sequence)")
+        rb_single.setChecked(True)
+        layout.addWidget(rb_single)
+        layout.addWidget(rb_multi)
+        btn_row = QHBoxLayout()
+        ok_btn     = QPushButton("OK")
+        cancel_btn = QPushButton("Cancel")
+        ok_btn.clicked.connect(dlg.accept)
+        cancel_btn.clicked.connect(dlg.reject)
+        btn_row.addStretch()
+        btn_row.addWidget(ok_btn)
+        btn_row.addWidget(cancel_btn)
+        layout.addLayout(btn_row)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        return 'single' if rb_single.isChecked() else 'multi'
+
     def segment_2d(self):
         """生成式 2D 分割：写出 seg2d_raw / 可视化 PNG / gen_dir。"""
         if not getattr(self, 'current_file', None):
@@ -1117,16 +1301,41 @@ class PointLabel(QMainWindow):
                                 "Please set Visible directory in Settings → Storage first.")
             return
 
-        self.btnSegment2D.setEnabled(False)
-        self.statusBar().showMessage("2D Segment running...")
-        pipeline = SemanticPipeline(self.config)
-        self._sem2d_worker = _2DWorker(
-            pipeline, self.current_file, self.ann_index, save_dir_2d,
-        )
-        self._sem2d_image_path = self.current_file
-        self._sem2d_worker.finished.connect(self._on_2d_done)
-        self._sem2d_worker.error.connect(self._on_2d_error)
-        self._sem2d_worker.start()
+        mode = self._ask_frame_mode("2D Segment Mode")
+        if mode is None:
+            return
+
+        if mode == 'single':
+            self.btnSegment2D.setEnabled(False)
+            self.statusBar().showMessage("2D Segment running...")
+            pipeline = SemanticPipeline(self.config)
+            self._sem2d_worker = _2DWorker(
+                pipeline, self.current_file, self.ann_index, save_dir_2d,
+            )
+            self._sem2d_image_path = self.current_file
+            self._sem2d_worker.finished.connect(self._on_2d_done)
+            self._sem2d_worker.error.connect(self._on_2d_error)
+            self._sem2d_worker.start()
+        else:
+            n = int(getattr(self.config, 'propagate_n_frames', 5))
+            self._multi2d_worker = _Multi2DWorker(
+                self.config, self.current_file, self.ann_index, save_dir_2d, n
+            )
+            dlg = _MultiProgressDialog(self._multi2d_worker, "Multi-Frame 2D Segment", self)
+            self._multi2d_worker.start()
+            dlg.exec_()
+            processed = dlg.get_result()
+            if processed:
+                QMessageBox.information(
+                    self, "Multi-Frame 2D Segment",
+                    f"Completed: {len(processed)} frame(s) segmented."
+                )
+            self._refreshVisibleFiles()
+            if self.current_file:
+                try:
+                    self.loadImage(self.current_file)
+                except Exception:
+                    pass
 
     def _on_2d_done(self, result: dict):
         self.btnSegment2D.setEnabled(True)
@@ -1222,14 +1431,33 @@ class PointLabel(QMainWindow):
                                 "请先点击 2D Segment 按钮生成 2D 分割结果。")
             return
 
-        self.btnSemantic.setEnabled(False)
-        self.statusBar().showMessage("3D Segment running...")
-        pipeline = SemanticPipeline(self.config)
-        self._sem_worker = _3DWorker(pipeline, self.current_file, self.ann_index)
-        self._sem_image_path = self.current_file
-        self._sem_worker.finished.connect(self._on_semantic_done)
-        self._sem_worker.error.connect(self._on_semantic_error)
-        self._sem_worker.start()
+        mode = self._ask_frame_mode("3D Segment Mode")
+        if mode is None:
+            return
+
+        if mode == 'single':
+            self.btnSemantic.setEnabled(False)
+            self.statusBar().showMessage("3D Segment running...")
+            pipeline = SemanticPipeline(self.config)
+            self._sem_worker = _3DWorker(pipeline, self.current_file, self.ann_index)
+            self._sem_image_path = self.current_file
+            self._sem_worker.finished.connect(self._on_semantic_done)
+            self._sem_worker.error.connect(self._on_semantic_error)
+            self._sem_worker.start()
+        else:
+            self._multi3d_worker = _Multi3DWorker(
+                self.config, self.current_file, self.ann_index
+            )
+            dlg = _MultiProgressDialog(self._multi3d_worker, "Multi-Frame 3D Segment", self)
+            self._multi3d_worker.start()
+            dlg.exec_()
+            processed = dlg.get_result()
+            if processed:
+                QMessageBox.information(
+                    self, "Multi-Frame 3D Segment",
+                    f"Completed: {len(processed)} frame(s) projected to 3D."
+                )
+            self._refreshPointClouds()
 
     def _on_semantic_done(self, result: dict):
         self.btnSemantic.setEnabled(True)
