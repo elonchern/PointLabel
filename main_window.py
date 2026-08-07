@@ -102,7 +102,7 @@ class _TemporalWorker(QThread):
             self.error.emit(str(e))
 
 
-class ScatterLabel(QMainWindow):
+class PointLabel(QMainWindow):
     def __init__(self, config: ParameterConfig):
         super().__init__()
         
@@ -139,7 +139,7 @@ class ScatterLabel(QMainWindow):
 
         # ... 其余 UI 构建代码基本保持不变 ...
         
-        self.setWindowTitle("ScatterLabel")
+        self.setWindowTitle("PointLabel")
         self.setGeometry(100, 100, 1200, 800)
         self.statusBar().setStyleSheet(
             "QStatusBar { background: #D6EAF8; border: 1px solid black; color: black; }"
