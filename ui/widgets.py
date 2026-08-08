@@ -26,6 +26,9 @@ class PointCloudWidget(QWidget):
         self._last_xyz = None
         self._last_colors = None
         self._replot_pending = False
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.timeout.connect(self._on_resize_settled)
         self._buildGlView()
 
     def _buildGlView(self):
@@ -134,11 +137,18 @@ class PointCloudWidget(QWidget):
     def eventFilter(self, obj, ev):
         from PyQt5.QtCore import QEvent
         if obj is self.glView and ev.type() == QEvent.Resize:
+            # suppress paintGL during continuous resize; re-enable after drag settles
+            self.glView.setUpdatesEnabled(False)
+            self._resize_timer.start(100)
             ov = getattr(self, "_overlayLabel", None)
             if ov is not None and ov.isVisible():
                 ov.resize(self.glView.size())
                 ov.move(0, 0)
         return super().eventFilter(obj, ev)
+
+    def _on_resize_settled(self):
+        self.glView.setUpdatesEnabled(True)
+        self.glView.update()
 
 
 
