@@ -605,6 +605,12 @@ class PointLabel(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, pointCloudDock)
         pointCloudDock.topLevelChanged.connect(self._onPointCloudDockFloat)
 
+        # 显式纵向分割，避免 Qt 默认将三个 dock 合并为一个 Tab 组无法独立调整大小
+        self.splitDockWidget(imageFilesDock, visibleFilesDock, Qt.Vertical)
+        self.splitDockWidget(visibleFilesDock, pointCloudDock, Qt.Vertical)
+        self.resizeDocks([imageFilesDock, visibleFilesDock, pointCloudDock],
+                         [160, 160, 480], Qt.Vertical)
+
         # 初始化默认标签
         config = LabelConfig(self.config.label_config)
         for item in config.get_labels():
