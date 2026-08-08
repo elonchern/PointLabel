@@ -547,22 +547,22 @@ class PointLabel(QMainWindow):
         # Image Files Dock
         self.imageFileList = QListWidget()
         self.imageFileList.itemClicked.connect(lambda item: self.openImageFromList(item, self.folderPath))
-        imageFilesDock = QDockWidget("Image Files", self)
-        imageFilesDock.setWidget(self.imageFileList)
-        imageFilesDock.setFont(QFont("Arial", 12))
-        imageFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
-        self.addDockWidget(Qt.RightDockWidgetArea, imageFilesDock)
+        self._imageFilesDock = QDockWidget("Image Files", self)
+        self._imageFilesDock.setWidget(self.imageFileList)
+        self._imageFilesDock.setFont(QFont("Arial", 12))
+        self._imageFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, self._imageFilesDock)
 
         # Visible Files Dock (替换原 Annotation Files)
         self.visibleFileList = QListWidget()
         self.visibleFileList.itemClicked.connect(self._onVisibleFileClicked)
         # 兼容旧调用：fileList 仍存在但指向同一控件
         self.fileList = self.visibleFileList
-        visibleFilesDock = QDockWidget("Visible Files", self)
-        visibleFilesDock.setWidget(self.visibleFileList)
-        visibleFilesDock.setFont(QFont("Arial", 12))
-        visibleFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
-        self.addDockWidget(Qt.RightDockWidgetArea, visibleFilesDock)
+        self._visibleFilesDock = QDockWidget("Visible Files", self)
+        self._visibleFilesDock.setWidget(self.visibleFileList)
+        self._visibleFilesDock.setFont(QFont("Arial", 12))
+        self._visibleFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, self._visibleFilesDock)
 
         # 双 PointCloud 视图：Fused / Image
         self.fusedPCWidget = PointCloudWidget()
@@ -599,11 +599,14 @@ class PointLabel(QMainWindow):
         viewLayout.addLayout(radioRow)
         viewLayout.addWidget(self._viewStack)
 
-        pointCloudDock = QDockWidget("", self)
-        pointCloudDock.setWidget(viewContainer)
-        pointCloudDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
-        self.addDockWidget(Qt.RightDockWidgetArea, pointCloudDock)
-        pointCloudDock.topLevelChanged.connect(self._onPointCloudDockFloat)
+        self._pointCloudDock = QDockWidget("", self)
+        self._pointCloudDock.setWidget(viewContainer)
+        self._pointCloudDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, self._pointCloudDock)
+        self._pointCloudDock.topLevelChanged.connect(self._onPointCloudDockFloat)
+        self.splitDockWidget(self._imageFilesDock, self._visibleFilesDock, Qt.Vertical)
+        self.splitDockWidget(self._visibleFilesDock, self._pointCloudDock, Qt.Vertical)
+        self._dock_sizes_set = False
 
         # 初始化默认标签
         config = LabelConfig(self.config.label_config)
@@ -627,6 +630,16 @@ class PointLabel(QMainWindow):
         except Exception:
             self._label_colormap = np.zeros((1, 3), dtype=np.uint8)
             self._label_name_to_id = {}
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._dock_sizes_set:
+            self._dock_sizes_set = True
+            h = self.height()
+            self.resizeDocks(
+                [self._imageFilesDock, self._visibleFilesDock, self._pointCloudDock],
+                [h // 4, h // 4, h // 2], Qt.Vertical,
+            )
 
     def _onPointCloudDockFloat(self, floating):
         if self._viewBtnGroup.checkedId() != 0:

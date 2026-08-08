@@ -22,3 +22,12 @@ QLabel[dark="false"] {
 QLabel[dark="true"] {
     color: white;
 }
+
+QMainWindow::separator {
+    width: 5px;
+    height: 5px;
+    background-color: #d0d0d0;
+}
+QMainWindow::separator:hover {
+    background-color: #0078d4;
+}
