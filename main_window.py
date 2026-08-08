@@ -547,11 +547,22 @@ class PointLabel(QMainWindow):
         # Image Files Dock
         self.imageFileList = QListWidget()
         self.imageFileList.itemClicked.connect(lambda item: self.openImageFromList(item, self.folderPath))
+        imageFilesDock = QDockWidget("Image Files", self)
+        imageFilesDock.setWidget(self.imageFileList)
+        imageFilesDock.setFont(QFont("Arial", 12))
+        imageFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, imageFilesDock)
 
-        # Visible Files（兼容旧调用：fileList 指向同一控件）
+        # Visible Files Dock (替换原 Annotation Files)
         self.visibleFileList = QListWidget()
         self.visibleFileList.itemClicked.connect(self._onVisibleFileClicked)
+        # 兼容旧调用：fileList 仍存在但指向同一控件
         self.fileList = self.visibleFileList
+        visibleFilesDock = QDockWidget("Visible Files", self)
+        visibleFilesDock.setWidget(self.visibleFileList)
+        visibleFilesDock.setFont(QFont("Arial", 12))
+        visibleFilesDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, visibleFilesDock)
 
         # 双 PointCloud 视图：Fused / Image
         self.fusedPCWidget = PointCloudWidget()
@@ -560,7 +571,8 @@ class PointLabel(QMainWindow):
         self.imagePCWidget = PointCloudWidget()
         self.imagePCWidget.setMinimumWidth(50)
         self.imagePCWidget.setVisible(True)
-        self.pointCloudWidget = self.fusedPCWidget  # 兼容旧代码
+        # 兼容旧代码：默认指向 fused
+        self.pointCloudWidget = self.fusedPCWidget
 
         self._viewStack = QStackedWidget()
         self._viewStack.addWidget(self.fusedPCWidget)   # index 0
@@ -571,6 +583,7 @@ class PointLabel(QMainWindow):
         viewContainer.setMinimumWidth(50)
         viewLayout = QVBoxLayout(viewContainer)
         viewLayout.setContentsMargins(0, 0, 0, 0)
+
         radioRow = QHBoxLayout()
         radioRow.setContentsMargins(4, 2, 4, 0)
         self._radioPointCloud = QRadioButton("Fused PointCloud")
@@ -586,38 +599,11 @@ class PointLabel(QMainWindow):
         viewLayout.addLayout(radioRow)
         viewLayout.addWidget(self._viewStack)
 
-        # 右侧：单一 QDockWidget + 内部垂直 QSplitter
-        # 整体可左右拖动调宽；内部三段可上下拖动调高
-        imageFilesGroup = QWidget()
-        _ifl = QVBoxLayout(imageFilesGroup)
-        _ifl.setContentsMargins(0, 2, 0, 0)
-        _ifl.setSpacing(2)
-        _ifl_label = QLabel("Image Files")
-        _ifl_label.setFont(QFont("Arial", 12))
-        _ifl.addWidget(_ifl_label)
-        _ifl.addWidget(self.imageFileList)
-
-        visibleFilesGroup = QWidget()
-        _vfl = QVBoxLayout(visibleFilesGroup)
-        _vfl.setContentsMargins(0, 2, 0, 0)
-        _vfl.setSpacing(2)
-        _vfl_label = QLabel("Visible Files")
-        _vfl_label.setFont(QFont("Arial", 12))
-        _vfl.addWidget(_vfl_label)
-        _vfl.addWidget(self.visibleFileList)
-
-        rightSplitter = QSplitter(Qt.Vertical)
-        rightSplitter.setHandleWidth(4)
-        rightSplitter.addWidget(imageFilesGroup)
-        rightSplitter.addWidget(visibleFilesGroup)
-        rightSplitter.addWidget(viewContainer)
-        rightSplitter.setSizes([160, 160, 480])
-
-        rightDock = QDockWidget("", self)
-        rightDock.setWidget(rightSplitter)
-        rightDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
-        self.addDockWidget(Qt.RightDockWidgetArea, rightDock)
-        rightDock.topLevelChanged.connect(self._onPointCloudDockFloat)
+        pointCloudDock = QDockWidget("", self)
+        pointCloudDock.setWidget(viewContainer)
+        pointCloudDock.setFeatures(QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable)
+        self.addDockWidget(Qt.RightDockWidgetArea, pointCloudDock)
+        pointCloudDock.topLevelChanged.connect(self._onPointCloudDockFloat)
 
         # 初始化默认标签
         config = LabelConfig(self.config.label_config)
