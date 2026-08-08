@@ -87,8 +87,34 @@ def _build_palette(label_yaml_path: str, use_proxy: bool = True) -> Palette:
     return full.subset(keep, use_proxy=use_proxy)
 
 
-def run_generative_2d(image_path: str, config, depth_map=None) -> Tuple[np.ndarray, str]:
-    """运行生成式 2D 分割。返回 (merged[1,H,W] uint8, gen_dir str)。"""
+def build_generator(config) -> "MaskGenerator":
+    """创建 MaskGenerator（含 OpenAI httpx client）。供调用方缓存，避免多帧重建 client。"""
+    label_yaml = getattr(config, "label_config", "")
+    if not label_yaml:
+        raise ValueError("config.label_config 未配置。")
+    gen_cfg      = config.get("generative", {}) if hasattr(config, "get") else {}
+    backend_cfg  = dict(gen_cfg.get("backend",  {}) or {})
+    presence_cfg = dict(gen_cfg.get("presence", {}) or {})
+    group_size   = int(gen_cfg.get("group_size",  3))
+    max_overlap  = int(gen_cfg.get("max_overlap", 1))
+    max_workers  = int(gen_cfg.get("max_workers", 4))
+    use_proxy    = bool(gen_cfg.get("use_proxy",  True))
+    backend_name  = backend_cfg.pop("name",  "openai")
+    presence_name = presence_cfg.pop("name", "openai_vision")
+    palette  = _build_palette(label_yaml, use_proxy=use_proxy)
+    backend  = get_backend(backend_name,  **backend_cfg)
+    presence = get_presence_filter(presence_name, **presence_cfg)
+    return MaskGenerator(
+        backend=backend, palette=palette, presence_filter=presence,
+        group_size=group_size, max_overlap=max_overlap, max_workers=max_workers,
+    )
+
+
+def run_generative_2d(image_path: str, config, depth_map=None,
+                      _gen: "MaskGenerator | None" = None) -> Tuple[np.ndarray, str]:
+    """运行生成式 2D 分割。返回 (merged[1,H,W] uint8, gen_dir str)。
+    传入 _gen 可复用已有实例（避免每帧重建 httpx client 导致 Broken pipe）。
+    """
     visible_root = getattr(config, "visible", "")
     if not visible_root:
         raise ValueError("config.visible 未配置。请到 Settings → Storage 设置 Visible 目录。")
@@ -96,30 +122,10 @@ def run_generative_2d(image_path: str, config, depth_map=None) -> Tuple[np.ndarr
     if not label_yaml:
         raise ValueError("config.label_config 未配置。")
 
-    gen_cfg = config.get("generative", {}) if hasattr(config, "get") else {}
-    backend_cfg = dict(gen_cfg.get("backend", {}) or {})
-    presence_cfg = dict(gen_cfg.get("presence", {}) or {})
-    group_size  = int(gen_cfg.get("group_size", 3))
-    max_overlap = int(gen_cfg.get("max_overlap", 1))
-    max_workers = int(gen_cfg.get("max_workers", 4))
-    save_raw    = bool(gen_cfg.get("save_raw", False))
-    use_proxy   = bool(gen_cfg.get("use_proxy", True))
+    gen_cfg  = config.get("generative", {}) if hasattr(config, "get") else {}
+    save_raw = bool(gen_cfg.get("save_raw", False))
 
-    backend_name  = backend_cfg.pop("name", "openai")
-    presence_name = presence_cfg.pop("name", "openai_vision")
-
-    palette = _build_palette(label_yaml, use_proxy=use_proxy)
-    backend = get_backend(backend_name, **backend_cfg)
-    presence = get_presence_filter(presence_name, **presence_cfg)
-
-    gen = MaskGenerator(
-        backend=backend,
-        palette=palette,
-        presence_filter=presence,
-        group_size=group_size,
-        max_overlap=max_overlap,
-        max_workers=max_workers,
-    )
+    gen = _gen if _gen is not None else build_generator(config)
 
     out_dir = visible_subdir(visible_root, image_path)
     out_dir.mkdir(parents=True, exist_ok=True)

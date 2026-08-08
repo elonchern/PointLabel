@@ -17,7 +17,7 @@ from ..CRF.crf_refiner import CRFRefiner
 from ..CRF.projector import PointCloudProjector
 from ..services.label_fuser import NAMFLabelFuser
 from ..visualization.visualize import labeled_point2ply, point2cam_label
-from .gen_semantic import run_generative_2d, visible_subdir
+from .gen_semantic import run_generative_2d, build_generator, visible_subdir
 
 
 def _resolve_pcd_path(image_path: str) -> str:
@@ -89,6 +89,7 @@ def _export_depth_visualization(depth_map, image_path: str, visible_root: str) -
 class SemanticPipeline:
     def __init__(self, config):
         self.cfg = config
+        self._generator = None  # lazily built, reused across frames to keep httpx client alive
 
     # ------------------------------------------------------------------
     # 2D 阶段：生成式分割 → seg2d_raw + 可视化 PNG
@@ -124,7 +125,9 @@ class SemanticPipeline:
                 _export_depth_visualization(depth_map, image_path, visible_root)
 
         # 2) 调用生成式 pipeline，写到 visible/<seq>/<cam>/<stem>/
-        merged, gen_dir = run_generative_2d(image_path, self.cfg, depth_map=depth_map)  # merged: [1,H,W] uint8
+        if self._generator is None:
+            self._generator = build_generator(self.cfg)
+        merged, gen_dir = run_generative_2d(image_path, self.cfg, depth_map=depth_map, _gen=self._generator)  # merged: [1,H,W] uint8
 
         save_dir = save_dir_2d or self.cfg.label_2D
         if not save_dir:
